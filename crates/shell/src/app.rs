@@ -65,6 +65,8 @@ pub enum Tick {
     Files,
     Towns,
     Rescan,
+    /// Ask Quick settings' slow workers once its opening genie has landed.
+    QuickRefresh,
     Weather,
     Calendars,
     Github,
@@ -342,8 +344,6 @@ impl App {
         a.look();
         a.windows();
         a.build()?;
-        // take_over reserves space after asking Explorer to hide its bar. Reserving it
-        // in build would queue a strip helper per screen ahead of that request.
         a.take_over();
         // Everything else arrives while the bar is already there.
         wins::hide_banners(!a.run.trial && a.st.cfg.reads_notifications() && (a.st.cfg.alerts.in_pill || a.st.cfg.alerts.do_not_disturb));
@@ -440,10 +440,16 @@ impl App {
         }
         let now = Instant::now();
         let mut next = None::<Instant>;
+        let mut missed = 0;
         for s in &mut self.screens {
             if let Some(t) = s.tick(now) {
                 next = Some(next.map_or(t, |n| n.min(t)));
             }
+            missed |= s.catch_up(now).unwrap_or(0);
+        }
+        // A popover that opened with its genie shows what changed while the picture was flying.
+        if missed != 0 {
+            self.refresh(missed);
         }
         self.timers.iter().map(|t| t.1).chain(next).min()
     }
@@ -463,7 +469,7 @@ impl App {
                 let _ = s.refresh(&self.st, self.motion, &self.shown, topic::ALL);
             }
         }
-        let wanted: Vec<String> = self.st.wanted.borrow_mut().drain().collect();
+        self.flush_wanted();
         self.take_off();
         if std::mem::take(&mut self.reveal) {
             if let Some((n, slot)) = self.front() {
@@ -473,9 +479,20 @@ impl App {
                 });
             }
         }
-        if !wanted.is_empty() {
-            self.thin_out();
+        // Revealing a row paints strips of its own and may ask for pictures too.
+        self.flush_wanted();
+        self.check_focus();
+        self.demand();
+        crate::uia::publish(self);
+    }
+
+    /// Ask the workers for the pictures the last painting needed, once each.
+    pub fn flush_wanted(&mut self) {
+        let wanted: Vec<String> = self.st.wanted.borrow_mut().drain().collect();
+        if wanted.is_empty() {
+            return;
         }
+        self.thin_out();
         for k in wanted {
             // Remember that it is on its way, or it would be asked for with every repaint.
             if self.st.icons.borrow_mut().insert(k.clone(), None).is_none() {
@@ -483,14 +500,11 @@ impl App {
                 self.to.loader.load(k, window);
             }
         }
-        self.check_focus();
-        self.demand();
-        crate::uia::publish(self);
     }
 
     /// Start and stop whatever costs something, depending on what is on show.
     fn demand(&mut self) {
-        let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
+        let bar = self.visible && !self.game && self.screens.iter().any(|s| s.bar_shown());
         let widget = match self.shown.panel.as_ref().map(|p| &p.what) {
             Some(What::Widget(i)) => Some(*i),
             _ => None,
@@ -566,7 +580,7 @@ impl App {
                     Some(What::Widget(i)) => Some(*i),
                     _ => None,
                 };
-                let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
+                let bar = self.visible && !self.game && self.screens.iter().any(|s| s.bar_shown());
                 let disk_bar = bar && self.st.cfg.bar.order.contains(&Island::Disk);
                 let ask = StatsAsk {
                     disks: widget == Some(Island::Disk) || disk_bar,
@@ -665,6 +679,24 @@ impl App {
                 };
                 let _ = self.to.net.send(cmd);
                 self.after(Tick::Rescan, 10_000);
+            }
+            Tick::QuickRefresh => {
+                let Some(What::Quick(q)) = self.panel().cloned() else { return };
+                // Starting these workers while the genie is flying makes the compositor drop frames.
+                let ready = !self.st.cfg.bar.floating_panels || self.shown.panel.as_ref().and_then(|p| self.screens.iter().find(|s| s.m.id == p.monitor)).is_some_and(|s| s.pop_ready());
+                if !ready {
+                    self.after(Tick::QuickRefresh, 30);
+                    return;
+                }
+                let _ = self.to.power.send(power::Pick::Refresh);
+                let _ = self.to.light.send(power::Cmd::Refresh);
+                match q {
+                    Quick::Wifi | Quick::Bluetooth => self.after(Tick::Rescan, 0),
+                    Quick::Main => {
+                        let _ = self.to.net.send(net::Cmd::Refresh);
+                    }
+                    _ => {}
+                }
             }
             Tick::Weather => {
                 if let Some(t) = &self.st.cfg.weather.town {
@@ -785,6 +817,14 @@ impl App {
                 self.screen_time();
                 self.visible = on;
                 self.dirty |= topic::CLOCK;
+                if !self.run.trial {
+                    taskbar::cover_again();
+                }
+                for s in &mut self.screens {
+                    s.forget_strip();
+                }
+                self.reserve();
+                self.after(Tick::Cover, 1500);
             }
             Ev::Power => {
                 if self.power() {
@@ -804,7 +844,7 @@ impl App {
             }
             Ev::Strip => {
                 for s in &mut self.screens {
-                    s.check_strip(&self.st);
+                    s.check_strip();
                 }
             }
             Ev::Ending => {
@@ -1235,6 +1275,9 @@ impl App {
         }
         self.st.monitor = self.screens.first().map_or(0, |s| s.m.id);
         self.st.main = self.st.monitor;
+        for s in &mut self.screens {
+            s.top_side = if self.st.cfg.bar.top_on(s.m.id, self.st.main) { Side::Here } else { Side::Gone };
+        }
         let px = if self.screens.iter().any(|s| s.scale > 1.55) { 96 } else { 64 };
         if crate::icons::SIZE.swap(px, Relaxed) != px {
             self.st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
@@ -1263,7 +1306,7 @@ impl App {
                 }
             }
             for s in &mut self.screens {
-                s.check_strip(&self.st);
+                s.check_strip();
             }
             return;
         }
@@ -1323,6 +1366,7 @@ impl App {
     }
     /// Hide the taskbar, take the keys: whatever the settings say.
     pub fn take_over(&mut self) {
+        wins::FOLLOW.store(self.st.cfg.bar.hide == Hide::Covered, Relaxed);
         self.take_keys();
         let g = &self.st.cfg.general;
         let on = !self.run.trial;
@@ -1339,13 +1383,12 @@ impl App {
         }
         self.reserve();
     }
-    /// Keep maximised windows off the bar, or keep an eye on whether they reach it.
+    /// Keep maximised windows clear of the fixed island at the top.
     fn reserve(&mut self) {
-        let c = &self.st.cfg;
-        wins::FOLLOW.store(c.bar.hide == Hide::Covered, Relaxed);
-        let on = c.bar.reserve_space && c.bar.hide == Hide::Never && c.general.replace_taskbar && !self.run.trial;
+        let on = !self.run.trial && !self.st.cfg.bar.top_items().is_empty();
         for s in &mut self.screens {
-            s.reserve(&self.st, on);
+            let here = on && (self.st.cfg.bar.top.all_screens || s.m.id == self.st.main);
+            s.reserve(here);
         }
     }
 
@@ -1497,8 +1540,11 @@ impl App {
     }
     /// Show as much of the bar on each screen as is wanted there.
     pub fn aside(&mut self) {
+        let top_items = self.st.cfg.bar.top_items();
+        let any_top = !top_items.is_empty();
         for n in 0..self.screens.len() {
             let id = self.screens[n].m.id;
+            let top_on = any_top && (self.st.cfg.bar.top.all_screens || id == self.st.main);
             let full = self.covered.contains(&id) || self.game && self.covered.is_empty();
             self.screens[n].keep_off(&self.st, full);
             let s = &self.screens[n];
@@ -1510,8 +1556,11 @@ impl App {
             }
             let s = &self.screens[n];
             let panel = self.shown.panel.as_ref().filter(|p| p.monitor == id).map(|p| in_the_middle(&p.what));
+            let owner = self.shown.panel.as_ref().filter(|p| p.monitor == id).and_then(|p| crate::overlay::panel_owner(&p.what));
+            let panel_top = top_on && owner.is_some_and(|i| top_items.contains(&i));
             let cargo = self.shown.cargo.as_ref().is_some_and(|c| s.concerns(c)) || self.taking.as_ref().is_some_and(|t| s.touches(t.size, t.at));
             let menu = self.shown.menu.as_ref().is_some_and(|p| p.monitor == id);
+            let menu_top = top_on && self.shown.menu.as_ref().filter(|p| p.monitor == id).is_some_and(|p| p.from.cy() < s.ctx.h / 2.0);
             // A screenshot preview can float above the pill while the other islands stay hidden.
             let shot = panel.is_some() && self.panel() == Some(&What::Shot);
             // A notification or screenshot preview is a card of its own, even while the bar stays hidden.
@@ -1519,16 +1568,27 @@ impl App {
             let toast = !full && id == self.st.main && (self.st.toast.as_ref().is_some_and(|t| t.until > now) || self.st.shot.is_some_and(|s| s.until > now));
             // Nor does the pill, while it is pointed at.
             let pointed = s.side == Side::Pill && matches!(self.hover, Some((w, Slot::Bar(Island::Pill), _)) if w == s.input);
+            let news = pointed || shot || self.news(full);
             let side = Side::of(Scene {
                 away,
                 revealed: self.revealed == Some(id),
-                used: panel == Some(false) && !shot || panel.is_none() && menu,
+                used: panel == Some(false) && !shot && !panel_top || panel.is_none() && menu && !menu_top,
                 middle: panel == Some(true) || cargo || self.shown.picker.as_ref().is_some_and(|p| p.monitor == id) || toast,
-                news: pointed || shot || self.news(full),
+                news,
             });
-            if s.side != side {
+            // The fixed top island stays, except for something that fills the screen; there only news brings it back.
+            let top_side = if !top_on {
+                Side::Gone
+            } else if !full {
+                Side::Here
+            } else if news {
+                Side::Pill
+            } else {
+                Side::Gone
+            };
+            if s.side != side || s.top_side != top_side {
                 let from = self.along(&self.screens[n]);
-                self.screens[n].step_aside(&self.st, self.motion, side, from);
+                self.screens[n].step_aside(&self.st, self.motion, side, from, top_side);
                 self.dirty |= topic::CLOCK;
             }
             if pointed {
@@ -1632,14 +1692,18 @@ impl App {
             What::Windows(_) => Island::Apps,
             _ => Island::Pill,
         };
+        let top_items = self.st.cfg.bar.top_items();
+        let top_here = !top_items.is_empty() && (self.st.cfg.bar.top.all_screens || monitor == self.st.main);
+        let top_owner = top_here && top_items.contains(&island);
+        let slot_island = if top_owner { Island::Top } else { island };
         let from = from.or_else(|| {
             let s = self.screen(monitor)?;
-            if !self.st.cfg.bar.floating_panels || crate::overlay::panel_owner(&what).is_none() {
-                return s.island(island).or_else(|| s.island(Island::Pill));
+            if (!self.st.cfg.bar.floating_panels || crate::overlay::panel_owner(&what).is_none()) && !top_owner {
+                return s.island(island).or_else(|| s.island(Island::Pill)).or_else(|| s.island(Island::Top));
             }
             // Keyboard shortcuts and deeper Quick settings pages use the same button as a click.
             let target = if matches!(what, What::Quick(_)) { &What::Quick(Quick::Main) } else { &what };
-            let bar = s.surface(Slot::Bar(island)).or_else(|| s.surface(Slot::Bar(Island::Pill)))?;
+            let bar = s.surface(Slot::Bar(slot_island)).or_else(|| s.surface(Slot::Bar(Island::Pill))).or_else(|| s.surface(Slot::Bar(Island::Top)))?;
             let button = bar.page.out.spots.iter().find(|b| matches!(&b.act, Act::Toggle(w) if w == target));
             Some(button.map_or(bar.rect, |b| b.r.offset(bar.rect.x, bar.rect.y)))
         });
@@ -1649,8 +1713,12 @@ impl App {
             }
         }
         let fresh = self.panel() != Some(&what);
+        let in_settings = matches!(self.panel(), Some(What::Settings(_)));
         let was = std::mem::take(&mut self.soft);
         self.shown.panel = Some(Panel { what: what.clone(), monitor, from: from.unwrap_or(rect(0.0, 0.0, 0.0, 0.0)) });
+        if matches!(what, What::Settings(_)) && !in_settings {
+            self.st.drafts.remove(&Field::SettingsSearch);
+        }
         self.passing = None;
         self.shown.tip = None;
         self.st.monitor = monitor;
@@ -1709,18 +1777,10 @@ impl App {
                 self.st.now = util::local_now();
             }
             What::Quick(q) => {
-                let _ = self.to.power.send(power::Pick::Refresh);
-                let _ = self.to.light.send(power::Cmd::Refresh);
-                match q {
-                    Quick::Wifi | Quick::Bluetooth => {
-                        self.forget_password();
-                        self.after(Tick::Rescan, 0);
-                    }
-                    Quick::Main => {
-                        let _ = self.to.net.send(net::Cmd::Refresh);
-                    }
-                    _ => {}
+                if matches!(q, Quick::Wifi | Quick::Bluetooth) {
+                    self.forget_password();
                 }
+                self.after(Tick::QuickRefresh, 1);
             }
             What::Update if self.st.update.release.is_none() => self.look_for_update(),
             What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link),
@@ -1740,6 +1800,7 @@ impl App {
                 }
                 self.st.autostart = crate::install::autostart();
                 self.st.claude_ready = crate::install::claude_ready();
+                self.st.drafts.entry(Field::SettingsSearch).or_default();
             }
             _ => {}
         }
@@ -2100,7 +2161,7 @@ impl App {
             }
             self.after(Tick::Restyle, 25);
         }
-        if was.general.size != now.general.size || was.bar.edge != now.bar.edge || was.bar.all_screens != now.bar.all_screens {
+        if was.general.size != now.general.size || was.bar.edge != now.bar.edge || was.bar.all_screens != now.bar.all_screens || was.bar.top != now.bar.top {
             let open = self.shown.panel.clone();
             self.start_over();
             // Stay in the settings while trying things out.
@@ -2110,7 +2171,7 @@ impl App {
         }
         let g = |c: &Config| {
             let g = &c.general;
-            (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, c.home.notifications, c.bar.reserve_space, c.bar.hide)
+            (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, c.home.notifications, c.bar.hide)
         };
         if g(&was) != g(&now) {
             self.take_over();

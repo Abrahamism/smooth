@@ -13,9 +13,13 @@ use std::rc::Rc;
 
 pub const W: f32 = 880.0;
 pub const H: f32 = 620.0;
-const NAV: f32 = 216.0;
+const NAV: f32 = 232.0;
 const ROW_PAD: f32 = 16.0;
-const ROW_RADIUS: f32 = 14.0;
+const ROW_RADIUS: f32 = 12.0;
+
+const INTERFACE: &[Page] = &[Page::General, Page::Look, Page::Bar, Page::Home, Page::Search];
+const BEHAVIOUR: &[Page] = &[Page::Alerts, Page::Keys, Page::Ai];
+const ACCOUNT: &[Page] = &[Page::Feeds, Page::Privacy];
 
 fn page(p: Page) -> (char, &'static str) {
     match p {
@@ -33,41 +37,261 @@ fn page(p: Page) -> (char, &'static str) {
     }
 }
 
+fn subtitle(p: Page) -> &'static str {
+    match p {
+        Page::General => tr("The essentials of your shell"),
+        Page::Look => tr("Colour, glass and motion"),
+        Page::Bar => tr("What lives on the bar and where"),
+        Page::Home => tr("What the pill opens"),
+        Page::Search => tr("How Start and search work"),
+        Page::Alerts => tr("What gets your attention, and how"),
+        Page::Keys => tr("Keys Smooth takes over from Windows"),
+        Page::Ai => tr("Where your limits come from and how they show"),
+        Page::Feeds => tr("Weather, calendars and GitHub"),
+        Page::Privacy => tr("What stays on this PC, and what goes online"),
+        Page::About => tr("Version, updates and licence"),
+    }
+}
+
+fn groups() -> [(&'static str, &'static [Page]); 3] {
+    [(tr("Interface"), INTERFACE), (tr("Behaviour"), BEHAVIOUR), (tr("Account"), ACCOUNT)]
+}
+
+fn words(p: Page) -> Vec<&'static str> {
+    let mut v = vec![page(p).1];
+    match p {
+        Page::General => {
+            v.extend([tr("Language"), tr("What to call you"), tr("Size"), tr("Clock"), tr("Week starts on Monday"), tr("Start with Windows"), tr("Replace the taskbar"), tr("Step aside for games")])
+        }
+        Page::Look => v.extend([
+            tr("Glass"),
+            tr("Motion"),
+            tr("Theme"),
+            tr("Background"),
+            tr("Tint"),
+            tr("Accent"),
+            tr("Typeface"),
+            tr("Character"),
+            tr("Speed"),
+            tr("Scroll long titles"),
+            tr("Colour from the album cover"),
+        ]),
+        Page::Bar => v.extend([
+            tr("Position"),
+            tr("Place on the screen"),
+            tr("On every screen"),
+            tr("Island at the top"),
+            tr("Only on the main screen"),
+            tr("Open apps"),
+            tr("Floating panels"),
+            tr("Hide by itself"),
+            tr("Islands"),
+            tr("Tray icons"),
+            tr("Apps"),
+            tr("App icon size"),
+            tr("Magnify icons"),
+            tr("Show names while pointing"),
+            tr("Middle-click to close an app"),
+        ]),
+        Page::Home => v.extend([tr("What the pill opens"), tr("Music"), tr("Timer and focus"), tr("Stash"), tr("To do"), tr("Notifications"), tr("Calendar"), tr("Focus"), tr("Length")]),
+        Page::Search => v.extend([tr("Search"), tr("Start"), tr("Search the web with"), tr("Find files"), tr("Show recent files"), tr("Show all apps")]),
+        Page::Alerts => v.extend([
+            tr("Notifications"),
+            tr("Do not disturb"),
+            tr("Show previews"),
+            tr("Place on the screen"),
+            tr("Alignment"),
+            tr("For how long"),
+            tr("Offer login codes"),
+            tr("Screenshots"),
+            tr("From other programs"),
+            tr("Muted"),
+        ]),
+        Page::Keys => v.extend([tr("Taken over from Windows"), tr("Windows key"), "Alt+Tab", tr("Volume keys"), "Win+V", tr("All shortcuts")]),
+        Page::Ai => v.extend([
+            tr("Where the numbers come from"),
+            "OpenCode",
+            "Claude",
+            "Codex",
+            tr("Something else"),
+            tr("Example of such a file"),
+            tr("Accounts"),
+            tr("On the bar"),
+            tr("How much to show"),
+            tr("Numbers and rings show"),
+            tr("Which limit"),
+            tr("Tell me about my limits"),
+        ]),
+        Page::Feeds => v.extend([tr("Weather"), tr("Town"), tr("Units"), tr("Calendars"), tr("Add a calendar"), tr("Accounts"), "GitHub"]),
+        Page::Privacy => v.extend([tr("What stays here"), tr("Remember what I copy"), tr("What goes online"), tr("Your data")]),
+        Page::About => v.extend([tr("Version"), tr("Look for new versions"), tr("Quit")]),
+    }
+    v
+}
+
+fn page_score(st: &State, p: Page) -> Option<i32> {
+    let q = st.draft(Field::SettingsSearch).trim();
+    if q.is_empty() {
+        return None;
+    }
+    let mut best = smooth_core::search::score(q, page(p).1).map(|s| s + 200);
+    for w in words(p).into_iter().skip(1) {
+        if let Some(s) = smooth_core::search::score(q, w) {
+            best = Some(best.map_or(s, |b| b.max(s)));
+        }
+    }
+    best
+}
+
+/// Whether a page survives the search in the sidebar.
+pub fn matches(st: &State, p: Page) -> bool {
+    st.draft(Field::SettingsSearch).trim().is_empty() || page_score(st, p).is_some()
+}
+
+/// The page Enter should open: the best match for what is in the search.
+pub fn first_match(st: &State) -> Option<Page> {
+    if st.draft(Field::SettingsSearch).trim().is_empty() {
+        return None;
+    }
+    let mut best: Option<(i32, Page)> = None;
+    for p in Page::ALL {
+        if let Some(s) = page_score(st, p) {
+            if best.is_none_or(|(b, _)| s > b) {
+                best = Some((s, p));
+            }
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+fn button_atom(ui: &mut Ui, r: Rect, act: Act, on: bool, glyph: char, name: &str) {
+    let c = ui.c;
+    if on {
+        ui.p.fill(r, 10.0, c.glow);
+        ui.p.stroke(r, 10.0, 1.0, c.line);
+        ui.p.fill(rect(r.x + 1.0, r.cy() - 10.0, 5.0, 20.0), 2.5, c.accent.alpha(0.18));
+        ui.p.fill(rect(r.x + 2.0, r.cy() - 7.0, 3.0, 14.0), 1.5, c.accent);
+    }
+    ui.spot(r, name, 10.0, act).role = Role::Radio(on);
+    let mut q = r.inset(12.0, 0.0);
+    ui.p.icon(glyph, q.cut_left(16.0), 14.0, if on { c.accent } else { c.dim });
+    q.cut_left(10.0);
+    ui.text(name, q, 12.5, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
+}
+
+fn search_field(ui: &mut Ui, r: Rect) {
+    let c = ui.c;
+    let on = ui.st.field == Some(Field::SettingsSearch);
+    let empty = ui.st.draft(Field::SettingsSearch).is_empty();
+    ui.p.fill(r, 10.0, if on { c.raised } else { c.well });
+    if on {
+        ui.p.stroke(r, 10.0, 1.0, c.accent.alpha(0.55));
+    }
+    let mut q = r.inset(10.0, 0.0);
+    ui.p.icon(g::SEARCH, q.cut_left(15.0), 13.0, if on { c.accent } else { c.faint });
+    q.cut_left(8.0);
+    let show_hint = empty && !on && ui.p.measure(tr("Search settings"), 12.5, 400) + 38.0 <= q.w;
+    if show_hint {
+        ui.right("Ctrl K", rect(r.right() - 42.0, r.y, 34.0, r.h), 10.0, 400, c.faint);
+    }
+    let w = if show_hint { (q.w - 38.0).max(10.0) } else { q.w };
+    let s = ui.spot(r, tr("Search settings"), 10.0, Act::Field(Field::SettingsSearch));
+    s.role = Role::Field;
+    s.glow = None;
+    ui.edit(rect(q.x, q.y, w, q.h), Field::SettingsSearch, tr("Search settings"), 12.5);
+}
+
+fn about_item(ui: &mut Ui, foot: Rect, cur: Page) {
+    let c = ui.c;
+    let on = cur == Page::About;
+    let r = rect(foot.x, foot.y + foot.h - 34.0, foot.w, 34.0);
+    let name = tr("About");
+    if on {
+        ui.p.fill(r, 10.0, c.glow);
+        ui.p.stroke(r, 10.0, 1.0, c.line);
+        ui.p.fill(rect(r.x + 1.0, r.cy() - 10.0, 5.0, 20.0), 2.5, c.accent.alpha(0.18));
+        ui.p.fill(rect(r.x + 2.0, r.cy() - 7.0, 3.0, 14.0), 1.5, c.accent);
+    }
+    ui.spot(r, name, 10.0, Act::Open(What::Settings(Page::About))).role = Role::Radio(on);
+    let mut q = r.inset(12.0, 0.0);
+    ui.p.icon(g::INFO, q.cut_left(16.0), 14.0, if on { c.accent } else { c.dim });
+    q.cut_left(10.0);
+    let mut end = q.right() - 10.0;
+    if ui.st.update.newer().is_some() {
+        ui.p.circle(end - 3.5, r.cy(), 3.5, c.accent);
+        end -= 12.0;
+    }
+    let ver = format!("v{}", Version::own());
+    ui.right(&ver, rect(end - 46.0, r.y, 46.0, r.h), 10.5, 400, c.faint);
+    let label_w = (end - 46.0 - q.x - 6.0).max(10.0);
+    ui.text(name, rect(q.x, q.y, label_w, q.h), 12.5, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
+}
+
 pub fn draw(ui: &mut Ui, p: Page) {
     let c = ui.c;
     let mut a = ui.p.area();
-    let mut nav = a.cut_left(NAV).inset(12.0, 14.0);
-    let mut top = nav.cut_top(46.0);
-    top.cut_left(8.0);
-    mark(ui, top.cut_left(22.0).center(20.0, 20.0));
-    top.cut_left(10.0);
-    ui.text(smooth_core::APP, top, 15.0, 600, c.text);
-    nav.cut_top(6.0);
-    for x in Page::ALL {
-        let r = nav.cut_top(40.0).inset(0.0, 1.5);
-        let on = x == p;
-        let (gl, name) = page(x);
-        if on {
-            ui.out.ring = Some((r, 12.0));
+    let side = a.cut_left(NAV);
+    {
+        let p = &mut *ui.p;
+        p.clip(side);
+        for (rad, alpha) in [(270.0, 0.007), (225.0, 0.008), (185.0, 0.009), (150.0, 0.011), (118.0, 0.013), (88.0, 0.015), (60.0, 0.018)] {
+            p.circle(side.x - 4.0, side.y + 2.0, rad, c.accent.alpha(alpha));
         }
-        ui.spot(r, name, 12.0, Act::Open(What::Settings(x))).role = Role::Radio(on);
-        let mut q = r.inset(11.0, 0.0);
-        ui.p.icon(gl, q.cut_left(18.0), 15.0, if on { c.accent } else { c.dim });
-        q.cut_left(11.0);
-        ui.text(name, q, 13.0, if on { 600 } else { 400 }, c.text);
-        if x == Page::About && ui.st.update.newer().is_some() {
-            ui.p.circle(r.right() - 14.0, r.cy(), 3.5, c.accent);
+        p.unclip();
+    }
+    ui.p.fill(rect(side.right(), side.y, 1.0, side.h), 0.0, c.line);
+    let mut nav = side.inset(12.0, 14.0);
+    let mut brand = nav.cut_top(36.0);
+    mark(ui, rect(brand.x + 6.0, brand.cy() - 12.0, 24.0, 24.0));
+    brand.cut_left(38.0);
+    ui.text(smooth_core::APP, brand, 15.0, 600, c.text);
+    nav.cut_top(10.0);
+    let field = nav.cut_top(32.0);
+    search_field(ui, field);
+    nav.cut_top(8.0);
+    let foot = nav.cut_bottom(34.0);
+    let mut shown = 0;
+    for (label, pages) in groups() {
+        let vis: Vec<Page> = pages.iter().copied().filter(|x| matches(ui.st, *x)).collect();
+        if vis.is_empty() {
+            continue;
+        }
+        nav.cut_top(if shown == 0 { 2.0 } else { 10.0 });
+        let head = nav.cut_top(24.0);
+        ui.text(label, head.inset(10.0, 0.0), 11.0, 600, c.faint);
+        for x in vis {
+            let slot = nav.cut_top(36.0);
+            let r = rect(slot.x, slot.y, slot.w, 34.0);
+            let (gl, name) = page(x);
+            button_atom(ui, r, Act::Open(What::Settings(x)), x == p, gl, name);
+            shown += 1;
         }
     }
-    ui.p.fill(rect(a.x, a.y + 16.0, 1.0, a.h - 32.0), 0.0, c.line);
-    let mut a = a.inset(26.0, 16.0);
-    let mut head = a.cut_top(42.0);
-    ui.icon_button(head.cut_right(34.0).center(32.0, 32.0), g::CLOSE, tr("Close"), Act::Close);
-    ui.text(page(p).1, head, 20.0, 600, c.text);
-    a.cut_top(8.0);
+    if shown == 0 {
+        nav.cut_top(14.0);
+        ui.center(tr("Nothing found"), rect(nav.x, nav.y, nav.w, 24.0), 12.5, 400, c.faint);
+    }
+    about_item(ui, foot, p);
+    let mut a = a.inset(28.0, 18.0);
+    let head = a.cut_top(58.0);
+    let close = rect(head.right() - 30.0, head.y, 30.0, 30.0);
+    ui.icon_button(close, g::CLOSE, tr("Close"), Act::Close);
+    let chip_label = tr("Applied");
+    let chip_w = ui.p.measure(chip_label, 11.5, 600) + 34.0;
+    let chip = rect(close.x - 8.0 - chip_w, head.y + 3.0, chip_w, 24.0);
+    ui.p.fill(chip, 12.0, c.accent.alpha(0.14));
+    ui.p.stroke(chip, 12.0, 1.0, c.accent.alpha(0.26));
+    let mut cq = chip.inset(9.0, 0.0);
+    ui.p.icon(g::CHECK, cq.cut_left(11.0), 10.5, c.accent);
+    cq.cut_left(5.0);
+    ui.text(chip_label, cq, 11.5, 600, c.accent);
+    let title_w = (chip.x - head.x - 10.0).max(120.0);
+    ui.text(page(p).1, rect(head.x, head.y - 2.0, title_w, 32.0), 22.0, 600, c.text);
+    ui.text(subtitle(p), rect(head.x, head.y + 31.0, title_w, 19.0), 12.5, 400, c.faint);
+    a.cut_top(6.0);
     // Measure the page by laying it out without painting.
     let h = {
-        let mut l = List { ui, a: rect(0.0, 0.0, a.w, 1e5), dry: true };
+        let mut l = List::new(ui, rect(0.0, 0.0, a.w, 1e5), true);
         rows(&mut l, p);
         1e5 - l.a.h
     };
@@ -76,23 +300,55 @@ pub fn draw(ui: &mut Ui, p: Page) {
 
 pub fn body(ui: &mut Ui, p: Page) {
     let a = ui.p.area();
-    rows(&mut List { ui, a, dry: false }, p);
+    let plan = {
+        let mut l = List::new(ui, a, true);
+        rows(&mut l, p);
+        l.end()
+    };
+    let mut l = List::new(ui, a, false);
+    l.plan = plan;
+    rows(&mut l, p);
 }
 
 struct List<'u, 'a, 'p> {
     ui: &'u mut Ui<'a, 'p>,
     a: Rect,
     dry: bool,
+    /// Rows walked so far when painting.
+    row: usize,
+    /// Whether the first section label is behind us.
+    started: bool,
+    /// Whether the last row opened a card.
+    open: bool,
+    /// First or last row of its group, one byte per row.
+    plan: Vec<u8>,
 }
 
 type Pick<'x> = (&'x str, bool, Change);
 
-impl List<'_, '_, '_> {
+impl<'u, 'a, 'p> List<'u, 'a, 'p> {
+    fn new(ui: &'u mut Ui<'a, 'p>, a: Rect, dry: bool) -> Self {
+        List { ui, a, dry, row: 0, open: false, started: false, plan: vec![] }
+    }
+    fn end(mut self) -> Vec<u8> {
+        self.break_group();
+        self.plan
+    }
+    fn break_group(&mut self) {
+        if self.dry && self.open {
+            if let Some(f) = self.plan.last_mut() {
+                *f |= 2;
+            }
+            self.open = false;
+        }
+    }
     fn section(&mut self, s: &str) {
-        self.a.cut_top(8.0);
-        let r = self.a.cut_top(28.0);
+        self.break_group();
+        self.a.cut_top(if self.started { 14.0 } else { 2.0 });
+        self.started = true;
+        let r = self.a.cut_top(26.0);
         if !self.dry {
-            self.ui.text(s, r.inset(4.0, 0.0), 12.5, 600, self.ui.c.dim);
+            self.ui.text(s, r.inset(4.0, 0.0), 12.0, 600, self.ui.c.faint);
         }
     }
     /// Inline controls use the padded content area. A switch uses the entire card.
@@ -100,19 +356,37 @@ impl List<'_, '_, '_> {
         self.card(title, sub, ctl).map(|r| r.inset(ROW_PAD, 0.0))
     }
     fn card(&mut self, title: &str, sub: &str, ctl: f32) -> Option<Rect> {
-        let r = self.a.cut_top(if sub.is_empty() { 50.0 } else { 62.0 }).inset(0.0, 3.0);
+        let h = if sub.is_empty() { 48.0 } else { 58.0 };
+        let r = self.a.cut_top(h);
+        let flags = if self.dry {
+            let mut f = 0u8;
+            if !self.open {
+                f |= 1;
+                self.open = true;
+            }
+            self.plan.push(f);
+            0
+        } else {
+            let i = self.row;
+            self.row += 1;
+            self.plan.get(i).copied().unwrap_or(3)
+        };
         if self.dry {
             return None;
         }
+        let (first, last) = (flags & 1 != 0, flags & 2 != 0);
+        group_bg(self.ui, r, first, last);
         let c = self.ui.c;
-        self.ui.p.fill(r, ROW_RADIUS, c.card);
+        if !last {
+            self.ui.p.fill(rect(r.x + ROW_PAD, r.bottom() - 0.5, r.w - 2.0 * ROW_PAD, 1.0), 0.0, c.line);
+        }
         let q = r.inset(ROW_PAD, 0.0);
         let w = q.w - ctl - 14.0;
         if sub.is_empty() {
             self.ui.text(title, rect(q.x, q.y, w, q.h), 13.5, 400, c.text);
         } else {
             self.ui.text(title, rect(q.x, q.y + 9.0, w, 20.0), 13.5, 400, c.text);
-            self.ui.text(sub, rect(q.x, q.y + 29.0, w, 18.0), 12.0, 400, c.faint);
+            self.ui.text(sub, rect(q.x, q.y + 28.0, w, 18.0), 12.0, 400, c.faint);
         }
         Some(r)
     }
@@ -128,8 +402,10 @@ impl List<'_, '_, '_> {
         self.choose(title, sub, &items.iter().map(|(l, on, f)| (l.to_string(), *on, Act::Set(f.clone()))).collect::<Vec<_>>());
     }
     fn choose(&mut self, title: &str, sub: &str, items: &[(String, bool, Act)]) {
+        let inner = self.a.w - 2.0 * ROW_PAD;
         let w = items.iter().map(|i| self.ui.p.measure(&i.0, 12.5, 600)).fold(0.0, f32::max) + 26.0;
-        let w = (w * items.len() as f32).min((self.a.w - 2.0 * ROW_PAD) * 0.62);
+        let text = self.ui.p.measure(title, 13.5, 400).max(self.ui.p.measure(sub, 12.0, 400)).min(inner * 0.42);
+        let w = (w * items.len() as f32).min((inner - 14.0 - text).max(inner * 0.45));
         let Some(q) = self.row(title, sub, w) else { return };
         let r = rect(q.right() - w, q.cy() - 17.0, w, 34.0);
         let from = self.ui.out.spots.len();
@@ -162,11 +438,37 @@ impl List<'_, '_, '_> {
         }
     }
     fn note(&mut self, s: &str) {
+        self.break_group();
         let w = self.a.w - 8.0;
         let h = self.ui.p.shared().measure(s, 12.5, 400, Some(w)).1;
         let r = self.a.cut_top(h + 12.0);
         if !self.dry {
             self.ui.para(s, rect(r.x + 4.0, r.y + 4.0, w, h), 12.5, self.ui.c.dim);
+        }
+    }
+}
+
+/// One row of a card group, rounded on the outer edges of the group only. The row is split
+/// into nine touching pieces, so no part is painted twice and the grey stays even.
+fn group_bg(ui: &mut Ui, r: Rect, first: bool, last: bool) {
+    let c = ui.c;
+    let col = c.card;
+    let q = ROW_RADIUS.min(r.h / 2.0).min(r.w / 2.0);
+    ui.p.fill(rect(r.x + q, r.y, r.w - 2.0 * q, r.h), 0.0, col);
+    ui.p.fill(rect(r.x, r.y + q, q, r.h - 2.0 * q), 0.0, col);
+    ui.p.fill(rect(r.right() - q, r.y + q, q, r.h - 2.0 * q), 0.0, col);
+    for (x, y, round, cx, cy) in [
+        (r.x, r.y, first, r.x + q, r.y + q),
+        (r.right() - q, r.y, first, r.right() - q, r.y + q),
+        (r.x, r.bottom() - q, last, r.x + q, r.bottom() - q),
+        (r.right() - q, r.bottom() - q, last, r.right() - q, r.bottom() - q),
+    ] {
+        if round {
+            ui.p.clip(rect(x, y, q, q));
+            ui.p.circle(cx, cy, q, col);
+            ui.p.unclip();
+        } else {
+            ui.p.fill(rect(x, y, q, q), 0.0, col);
         }
     }
 }
@@ -192,6 +494,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::ScreenTime => tr("Screen time"),
         Island::Wallpaper => tr("Wallpaper"),
         Island::ShowDesktop => tr("Show desktop"),
+        Island::Top => tr("Top"),
     }
 }
 
@@ -241,6 +544,10 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Position"));
             l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
             l.toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
+            l.toggle(tr("Island at the top"), tr("Always visible; windows keep clear of it"), cfg.bar.top.enabled, |c| c.bar.top.enabled ^= true);
+            if cfg.bar.top.enabled {
+                l.toggle(tr("Only on the main screen"), "", !cfg.bar.top.all_screens, |c| c.bar.top.all_screens ^= true);
+            }
             if cfg.bar.all_screens {
                 l.pick(
                     tr("Open apps"),
@@ -255,7 +562,7 @@ fn rows(l: &mut List, p: Page) {
                 picks!(cfg.bar.hide, bar.hide; tr("Never") => Hide::Never, tr("When in the way") => Hide::Covered, tr("Always") => Hide::Always),
             );
             match cfg.bar.hide {
-                Hide::Never => l.toggle(tr("Keep space for the bar"), tr("Maximised windows end above it"), cfg.bar.reserve_space, |c| c.bar.reserve_space ^= true),
+                Hide::Never => {}
                 Hide::Covered => l.note(tr("The bar leaves while a window reaches it. The pill still comes out for notifications, codes and the volume.")),
                 Hide::Always => l.note(tr("The pill still comes out for notifications, codes and the volume.")),
             }

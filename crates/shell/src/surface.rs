@@ -792,11 +792,15 @@ pub struct Surface {
 impl Surface {
     /// `anchor`: the point that stays while the glass grows.
     pub fn new(cx: &Cx, style: &GlassStyle, overlay: (f32, f32), what: &What, r: Rect, anchor: (f32, f32)) -> Result<Surface> {
+        Self::new_with(cx, style, &cx.st.pal, overlay, what, r, anchor)
+    }
+    /// Like `new`, with a palette of its own for the glass behind the content.
+    pub fn new_with(cx: &Cx, style: &GlassStyle, palette: &smooth_core::color::Palette, overlay: (f32, f32), what: &What, r: Rect, anchor: (f32, f32)) -> Result<Surface> {
         let glass = Glass::new(cx.gfx, overlay)?;
         if matches!(what, What::Menu(_)) {
             glass.over()?;
         }
-        glass.style(style, &cx.st.pal)?;
+        glass.style(style, palette)?;
         glass.set_anchor(anchor.0, anchor.1)?;
         let mut s = Surface { what: what.clone(), key: views::key(cx.st, what), swapped: false, page: Page::new(cx, &glass)?, glass, old: vec![], rect: r };
         s.glass.move_to(s.shape(cx, r), None)?;
@@ -857,7 +861,11 @@ impl Surface {
     }
     /// Colours or sizes changed: start over, without a transition.
     pub fn redo(&mut self, cx: &Cx, style: &GlassStyle) -> Result<()> {
-        self.glass.style(style, &cx.st.pal)?;
+        self.redo_with(cx, style, &cx.st.pal)
+    }
+    /// Like `redo`, with a palette of its own for the glass behind the content.
+    pub fn redo_with(&mut self, cx: &Cx, style: &GlassStyle, palette: &smooth_core::color::Palette) -> Result<()> {
+        self.glass.style(style, palette)?;
         for (p, _) in self.old.drain(..) {
             p.remove(&self.glass);
         }

@@ -29,11 +29,14 @@ pub(super) fn toggle_pin(key: String) -> Act {
 }
 
 pub(super) fn tray_icon(ui: &mut Ui, i: usize, q: Rect) {
+    tray_icon_sized(ui, i, q, 16.0);
+}
+pub(super) fn tray_icon_sized(ui: &mut Ui, i: usize, q: Rect, size: f32) {
     let tip = tray_label(ui.st, i);
     let s = ui.spot(q, &tip, 11.0, Act::Tray(i));
     s.alt = Act::TrayMenu(i);
     s.tip = Some(tip);
-    ui.picture(&IconRef::File(format!("tray:{i}")), q.center(16.0, 16.0));
+    ui.picture(&IconRef::File(format!("tray:{i}")), q.center(size, size));
 }
 fn brightness(st: &State, ctx: Ctx) -> Option<&smooth_platform::power::Screen> {
     st.screens.iter().find(|s| s.monitor == ctx.monitor)

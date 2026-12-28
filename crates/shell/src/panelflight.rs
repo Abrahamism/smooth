@@ -15,8 +15,6 @@ use windows_numerics::{Matrix3x2, Matrix4x4, Vector2};
 const KEYFRAMES: u32 = 30;
 /// Each strip draws this many rows more than its own, so that no seam shows between two of them.
 const OVERLAP_ROWS: f32 = 1.0;
-/// A tall panel would otherwise become hundreds of compositor sprites and stutter as it opens.
-const MAX_STRIPS: u32 = 64;
 
 /// Which panel the flight belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,7 +46,7 @@ pub struct Flight {
 /// Cut the picture into strips as high as `window_h` allows.
 fn cut(gfx: &Gfx, root: &ContainerVisual, layer: &Layer, (w, h): (u32, u32), window_h: u32) -> Result<Vec<Piece>> {
     let surface = layer.brush().Surface()?;
-    let count = strips_for(window_h).min(MAX_STRIPS);
+    let count = strips_for(window_h);
     let exact = h == window_h;
     let row = |i: u32| {
         let r = i as f32 * h as f32 / count as f32;

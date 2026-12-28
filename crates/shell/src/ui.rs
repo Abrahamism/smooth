@@ -405,12 +405,15 @@ pub fn draw_sprite(p: &Painter, c: &Palette, d: &Drawn, r: Rect) {
         Drawn::Icon(b, o) => p.image_fit(b, r, *o),
         Drawn::Letter(n) => letter(p, c, n, r),
         Drawn::Dot(col) => p.fill(r, r.h / 2.0, *col),
-        // Four drops around a point.
+        // The Start button: the four panes of the Windows logo.
         Drawn::Mark => {
-            for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-                let s = r.h * 0.285;
-                let q = rect(r.cx() + if dx < 0.0 { -s - 1.0 } else { 1.0 }, r.cy() + if dy < 0.0 { -s - 1.0 } else { 1.0 }, s, s);
-                p.fill(q, s * 0.38, if dx * dy > 0.0 { c.accent } else { c.accent.mix(c.text, 0.55) });
+            let side = (r.h * 0.72).round();
+            let gap = (side * 0.10).round().max(1.0);
+            let s = ((side - gap) / 2.0).floor();
+            let x = (r.cx() - (2.0 * s + gap) / 2.0).round();
+            let y = (r.cy() - (2.0 * s + gap) / 2.0).round();
+            for (col, row) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+                p.fill(rect(x + col * (s + gap), y + row * (s + gap), s, s), s * 0.08, c.accent);
             }
         }
     }

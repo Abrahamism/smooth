@@ -125,6 +125,8 @@ pub enum Island {
     Wallpaper,
     Tray,
     ShowDesktop,
+    /// The fixed island at the top, with the pill, the status and the tray together.
+    Top,
 }
 
 impl Island {
@@ -211,8 +213,6 @@ pub struct Bar {
     /// Open panels beside the bar without moving its islands.
     pub floating_panels: bool,
     pub hide: Hide,
-    /// Only while the bar never hides.
-    pub reserve_space: bool,
     /// App icon size in device-independent pixels.
     pub icon_size: f32,
     pub magnify: bool,
@@ -226,6 +226,25 @@ pub struct Bar {
     pub start_pins: Option<Vec<String>>,
     /// Persistent notification icon identities, in the order they were pinned.
     pub tray_pins: Vec<String>,
+    /// The fixed island at the top of the screen.
+    pub top: TopBar,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TopBar {
+    pub enabled: bool,
+    pub hide: Hide,
+    /// Which islands it carries, left to right.
+    pub order: Vec<Island>,
+    /// Show it on every screen; when false only on the main one.
+    pub all_screens: bool,
+}
+
+impl Default for TopBar {
+    fn default() -> Self {
+        Self { enabled: false, hide: Hide::Never, order: vec![Island::Pill, Island::Status, Island::Tray, Island::Ai], all_screens: true }
+    }
 }
 
 impl Bar {
@@ -245,6 +264,23 @@ impl Bar {
 impl Bar {
     pub const ICON_SIZE_MIN: f32 = 16.0;
     pub const ICON_SIZE_MAX: f32 = 32.0;
+
+    /// The islands of the fixed top island, in order. Empty when it is off.
+    pub fn top_items(&self) -> Vec<Island> {
+        if !self.top.enabled {
+            return vec![];
+        }
+        let items: Vec<Island> = self.top.order.iter().copied().filter(|i| matches!(i, Island::Pill | Island::Status | Island::Tray | Island::Ai)).collect();
+        if items.is_empty() {
+            vec![Island::Pill, Island::Status, Island::Tray, Island::Ai]
+        } else {
+            items
+        }
+    }
+    /// Whether the fixed top island belongs on the screen `monitor`.
+    pub fn top_on(&self, monitor: isize, main: isize) -> bool {
+        self.top.enabled && (self.top.all_screens || monitor == main) && !self.top_items().is_empty()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -367,7 +403,6 @@ impl Default for Bar {
             apps_on: AppsOn::Everywhere,
             floating_panels: false,
             hide: Hide::Never,
-            reserve_space: true,
             icon_size: 26.0,
             magnify: true,
             middle_click_closes: false,
@@ -378,6 +413,7 @@ impl Default for Bar {
             icons: BTreeMap::new(),
             start_pins: None,
             tray_pins: vec![],
+            top: TopBar::default(),
         }
     }
 }
@@ -477,6 +513,11 @@ impl Config {
                 self.bar.order.insert(at.min(self.bar.order.len()), must);
             }
         }
+        let mut top_seen = std::collections::HashSet::new();
+        self.bar.top.order.retain(|i| matches!(i, Island::Pill | Island::Status | Island::Tray | Island::Ai) && top_seen.insert(*i));
+        if self.bar.top.enabled && self.bar.top.order.is_empty() {
+            self.bar.top.order = vec![Island::Pill, Island::Status, Island::Tray, Island::Ai];
+        }
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
         self.bar.icon_size = if self.bar.icon_size.is_finite() { self.bar.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
@@ -502,6 +543,25 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn top_island_carries_only_pill_status_and_tray() {
+        let mut c = Config::default();
+        assert!(c.bar.top_items().is_empty());
+        c.bar.top.enabled = true;
+        assert_eq!(c.bar.top_items(), vec![Island::Pill, Island::Status, Island::Tray, Island::Ai]);
+        c.bar.top.order = vec![Island::Ai, Island::Apps, Island::Tray, Island::Tray, Island::Status, Island::Pill];
+        c.repair();
+        assert_eq!(c.bar.top_items(), vec![Island::Ai, Island::Tray, Island::Status, Island::Pill]);
+        c.bar.top.order.clear();
+        c.repair();
+        assert_eq!(c.bar.top_items(), vec![Island::Pill, Island::Status, Island::Tray, Island::Ai]);
+        assert!(c.bar.top_on(2, 1));
+        c.bar.top.all_screens = false;
+        assert!(c.bar.top_on(1, 1) && !c.bar.top_on(2, 1));
+        c.bar.top.all_screens = true;
+        assert!(c.bar.top_on(2, 1));
+    }
+
     #[test]
     fn middle_click_keeps_the_old_default_and_remembers_the_choice() {
         let mut c = Config::parse("[bar]\nmagnify = false");

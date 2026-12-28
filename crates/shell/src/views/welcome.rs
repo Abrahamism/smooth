@@ -85,11 +85,16 @@ fn head(ui: &mut Ui, a: &mut Rect, title: &str, sub: &str) {
     ui.text(sub, a.cut_top(24.0), 13.5, 400, ui.c.dim);
     a.cut_top(18.0);
 }
-/// The mark of the app: four drops around a point.
+/// The mark of the app: four drops rising in a curve, the last one lit in the accent.
 pub fn mark(ui: &Ui, r: Rect) {
     let c = ui.c;
-    let (s, gap) = (r.w * 0.46, r.w * 0.08);
-    for (i, col) in [c.accent, c.accent.mix(c.text, 0.55), c.accent.mix(c.text, 0.55), c.accent].into_iter().enumerate() {
-        ui.p.fill(rect(r.x + (i % 2) as f32 * (s + gap), r.y + (i / 2) as f32 * (s + gap), s, s), s * 0.38, col);
+    let s = r.w.min(r.h);
+    let (ox, oy) = (r.x + (r.w - s) / 2.0, r.y + (r.h - s) / 2.0);
+    if s >= 32.0 {
+        ui.p.circle(ox + 20.2 / 24.0 * s, oy + 6.8 / 24.0 * s, 3.6 / 24.0 * s * 1.9, c.accent.alpha(0.16));
     }
+    for (x, y, q, a) in [(4.5 / 24.0, 17.0 / 24.0, 2.6 / 24.0, 0.42), (9.5 / 24.0, 15.0 / 24.0, 2.9 / 24.0, 0.58), (15.0 / 24.0, 11.5 / 24.0, 3.2 / 24.0, 0.80)] {
+        ui.p.circle(ox + x * s, oy + y * s, q * s, c.text.alpha(a));
+    }
+    ui.p.circle(ox + 20.2 / 24.0 * s, oy + 6.8 / 24.0 * s, 3.6 / 24.0 * s, c.accent);
 }

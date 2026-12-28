@@ -16,7 +16,10 @@ pub const STRIP: f32 = bar::PILL_H + MARGIN * 2.0 - 4.0;
 /// Places in units of the interface, on a screen of `w`×`h` such units. Fills in `ctx.apps`.
 /// `grown`: an island that has turned into a panel of that size; the others make room for it.
 pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>) -> Vec<(Island, Rect)> {
-    let order = &st.cfg.bar.order;
+    let top_items = st.cfg.bar.top_items();
+    let has_top = st.cfg.bar.top_on(ctx.monitor, st.main);
+    let order: Vec<Island> = st.cfg.bar.order.iter().copied().filter(|i| !has_top || !top_items.contains(i)).collect();
+    let order = &order;
     let mid = order.iter().position(|i| *i == Island::Pill).unwrap_or(0);
     let mut items: Vec<_> = order.iter().map(|i| Item { kind: *i, w: if *i == Island::Apps { 0.0 } else { bar::size(st, sh, *ctx, *i).0 } }).collect();
     // Keep the user's position in the order even when all favourite apps are closed.
@@ -73,32 +76,64 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         // Panels grow away from the edge.
         (p.kind, rect(p.x, if bottom { line + rest / 2.0 - h } else { line - rest / 2.0 }, p.w, h))
     };
-    placed.into_iter().map(place).collect()
+    let mut out: Vec<(Island, Rect)> = placed.into_iter().map(place).collect();
+    if has_top {
+        let w = bar::size(st, sh, *ctx, Island::Top).0;
+        let h = bar::top_height(st);
+        out.push((Island::Top, rect(((ctx.w - w) / 2.0).floor(), (bar::TOP_STRIP - h) / 2.0, w, h)));
+    }
+    out
+}
+
+/// Height of the row a popover must clear, on the side `from` belongs to.
+fn row_height(st: &State, monitor: isize, top: bool) -> f32 {
+    if top && st.cfg.bar.top_on(monitor, st.main) {
+        bar::top_height(st)
+    } else {
+        bar::pill_height(st)
+    }
 }
 
 /// Keep the whole row clear, even when a notification makes the pill taller.
 pub fn popover(st: &State, ctx: Ctx, from: Rect, size: (f32, f32)) -> Rect {
     let gap = if st.cfg.bar.magnify { 16.0 } else { 10.0 };
-    let inset = MARGIN + bar::pill_height(st) + gap;
+    let top = from.cy() < ctx.h / 2.0;
+    let inset = if top && st.cfg.bar.top_on(ctx.monitor, st.main) { bar::TOP_STRIP + gap } else { MARGIN + row_height(st, ctx.monitor, top) + gap };
     let w = size.0.min((ctx.w - 2.0 * MARGIN).max(1.0));
     let h = size.1.min((ctx.h - inset - MARGIN).max(1.0));
     let x = (from.cx() - w / 2.0).clamp(MARGIN, (ctx.w - w - MARGIN).max(MARGIN));
-    let y = if st.cfg.bar.edge == Edge::Bottom { ctx.h - inset - h } else { inset };
+    let y = if top { inset } else { ctx.h - inset - h };
     rect(x, y, w, h)
 }
 
 /// A panel of size `s` that floats next to `from`, away from the edge.
 pub fn above(st: &State, ctx: Ctx, from: Rect, s: (f32, f32), gap: f32) -> Rect {
     let x = (from.cx() - s.0 / 2.0).clamp(MARGIN, (ctx.w - s.0 - MARGIN).max(MARGIN));
-    let bottom = ctx.h - MARGIN - bar::PILL_H;
-    let y = if st.cfg.bar.edge == Edge::Bottom { from.y.min(bottom + 3.0) - gap - s.1 } else { from.bottom().max(MARGIN + bar::PILL_H - 3.0) + gap };
+    let top = from.cy() < ctx.h / 2.0;
+    let y = if top {
+        let row_bottom = if st.cfg.bar.top_on(ctx.monitor, st.main) {
+            bar::TOP_STRIP
+        } else if st.cfg.bar.edge == Edge::Top {
+            MARGIN + row_height(st, ctx.monitor, true)
+        } else {
+            0.0
+        };
+        from.bottom().max(row_bottom) + gap
+    } else {
+        let bottom = ctx.h - MARGIN - bar::PILL_H;
+        from.y.min(bottom + 3.0) - gap - s.1
+    };
     rect(x, y.clamp(MARGIN, (ctx.h - s.1 - MARGIN).max(MARGIN)), s.0, s.1)
 }
 /// A menu at a point: beside the pointer, or next to the bar, never off the screen.
 pub fn at(st: &State, ctx: Ctx, x: f32, y: f32, s: (f32, f32)) -> Rect {
-    let bottom = st.cfg.bar.edge == Edge::Bottom;
-    if if bottom { y > ctx.h - STRIP } else { y < STRIP } {
-        return above(st, ctx, rect(x, if bottom { ctx.h - STRIP } else { STRIP }, 0.0, 0.0), s, 4.0);
+    if st.cfg.bar.edge == Edge::Bottom && y > ctx.h - STRIP {
+        return above(st, ctx, rect(x, ctx.h - STRIP, 0.0, 0.0), s, 4.0);
+    }
+    let top_here = st.cfg.bar.top_on(ctx.monitor, st.main);
+    let top_edge = if top_here { bar::TOP_STRIP } else { STRIP };
+    if (top_here || st.cfg.bar.edge == Edge::Top) && y < top_edge {
+        return above(st, ctx, rect(x, top_edge, 0.0, 0.0), s, 4.0);
     }
     let top = if y + s.1 > ctx.h - MARGIN { y - s.1 } else { y };
     rect(x.clamp(MARGIN, (ctx.w - s.0 - MARGIN).max(MARGIN)), top.clamp(MARGIN, (ctx.h - s.1 - MARGIN).max(MARGIN)), s.0, s.1)
@@ -130,7 +165,8 @@ pub fn toast(st: &State, ctx: Ctx, s: (f32, f32)) -> Rect {
         Edge::Bottom if !top => bar::PILL_H,
         _ => 0.0,
     };
-    let y = if top { GAP + edge } else { ctx.h - GAP - edge - s.1 };
+    let extra = if top && st.cfg.bar.top_on(ctx.monitor, st.main) { bar::TOP_STRIP } else { edge };
+    let y = if top { GAP + extra } else { ctx.h - GAP - extra - s.1 };
     rect(x, y, w, s.1)
 }
 
@@ -213,6 +249,62 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn top_island_sits_centered_at_the_top_apart_from_the_bar() {
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920.0, 1080.0);
+        st.cfg.bar.order = vec![Island::Pill, Island::Apps, Island::Status, Island::Tray, Island::Ai];
+        st.cfg.bar.top.enabled = true;
+        let v = islands(&st, &sh, &mut ctx, None);
+        let top = v.iter().find(|(i, _)| *i == Island::Top).expect("top island").1;
+        assert_eq!(top.y, (bar::TOP_STRIP - bar::TOP_H) / 2.0);
+        assert_eq!(top.h, bar::TOP_H);
+        assert!(top.bottom() <= bar::TOP_STRIP);
+        assert!(((ctx.w - top.w) / 2.0 - top.x).abs() <= 1.0, "centred: {top:?}");
+        for moved in [Island::Pill, Island::Status, Island::Tray, Island::Ai] {
+            assert!(!v.iter().any(|(i, _)| *i == moved), "{moved:?} stays only at the top");
+        }
+        for (i, r) in &v {
+            if *i != Island::Top {
+                assert!(r.y > ctx.h / 2.0, "{i:?} stays on the bottom bar: {r:?}");
+            }
+        }
+        // What opens from the top island floats below the reserved strip, never over it.
+        st.cfg.bar.magnify = false;
+        let pop = popover(&st, ctx, top, (400.0, 300.0));
+        assert!(pop.y >= bar::TOP_STRIP + 10.0);
+        assert!(pop.bottom() <= ctx.h - MARGIN);
+        let toast = toast(&st, ctx, (400.0, 80.0));
+        assert!(toast.y >= bar::TOP_STRIP, "a top preview clears the reserved strip: {toast:?}");
+    }
+
+    #[test]
+    fn top_island_can_stay_on_the_main_screen_only() {
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920.0, 1080.0);
+        st.main = 1;
+        st.cfg.bar.order = vec![Island::Pill, Island::Apps, Island::Status, Island::Tray, Island::Ai];
+        st.cfg.bar.top.enabled = true;
+        st.cfg.bar.top.all_screens = false;
+        // A second screen keeps all its islands on the bottom bar and no strip.
+        let mut other = Ctx { apps: 0, monitor: 2, w: 1920.0, h: 1080.0 };
+        let secondary = islands(&st, &sh, &mut other, None);
+        assert!(!secondary.iter().any(|(i, _)| *i == Island::Top));
+        for kept in [Island::Pill, Island::Status, Island::Ai] {
+            assert!(secondary.iter().any(|(i, _)| *i == kept), "{kept:?} stays on the other screen");
+        }
+        let toast = toast(&st, other, (400.0, 80.0));
+        assert!(toast.y < bar::TOP_STRIP + 14.0, "no strip is kept clear on the other screen");
+        // The main screen carries the top island and leaves only the apps below.
+        ctx.monitor = 1;
+        let primary = islands(&st, &sh, &mut ctx, None);
+        assert!(primary.iter().any(|(i, _)| *i == Island::Top));
+        for moved in [Island::Pill, Island::Status, Island::Tray, Island::Ai] {
+            assert!(!primary.iter().any(|(i, _)| *i == moved), "{moved:?} moved to the top only here");
+        }
+        assert!(primary.iter().any(|(i, _)| *i == Island::Apps));
+    }
+
     #[test]
     fn start_and_search_share_an_anchor() {
         let (ctx, mut st) = screen(1920.0, 1080.0);
