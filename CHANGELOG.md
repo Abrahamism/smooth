@@ -15,7 +15,7 @@ Fork release with the changes of this fork on top of 0.6.0.
 - Floating previews for notifications and screenshots, with a configurable position under Settings → Notifications. They slide in
   from the configured edge and slide back out the same way. While previews or Do not disturb are on, the native Windows
   notification banner is hidden so each notification appears once.
-- Genie minimize and restore for app windows, and a bloom or genie animation for panels and notification cards.
+- Genie minimize and restore for app windows, and a bloom or genie animation for panels.
 - Live AI plan limits read from Claude and OpenCode / OpenChamber with their local credentials; Codex is still read from
   its local sessions. The OpenCode switch appears as OpenCode under Settings → AI limits.
 - Island layout adjusted to AI, pill, apps and status, and translations for the new options in all 15 languages.
