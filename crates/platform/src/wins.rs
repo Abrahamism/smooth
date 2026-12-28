@@ -861,8 +861,19 @@ mod tests {
             let h = id(w);
             let seen = frame(h).expect("a frame");
             let shot = snapshot(h);
-            let _ = ShowWindow(w, SW_MINIMIZE);
-            let after = (genie_ok(h), genie_restorable(h));
+            let _ = ShowWindowAsync(w, SW_MINIMIZE);
+            let mut after = (genie_ok(h), genie_restorable(h));
+            // Minimizing is handled by the window's message loop; give slower machines a moment.
+            let until = Instant::now() + Duration::from_secs(2);
+            while !after.1 && Instant::now() < until {
+                let mut m = MSG::default();
+                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&m);
+                    DispatchMessageW(&m);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+                after = (genie_ok(h), genie_restorable(h));
+            }
             DestroyWindow(w).unwrap();
             // Only a computer with a desktop can say; there the picture is the size of the frame.
             if let Some((p, r)) = shot {
