@@ -248,7 +248,7 @@ pub fn work_area(monitor: isize) -> Option<(i32, i32, i32, i32)> {
     })
 }
 
-/// Reserves a strip along the screen edge, so maximised windows do not go under the bar.
+/// Reserves a strip along the screen edge, so maximised windows do not go under it.
 pub struct Strip {
     hwnd: isize,
 }
@@ -288,6 +288,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn strip_rect_and_work_area_check_top_and_bottom() {
+        let m = crate::util::Monitor { id: 1, name: String::new(), x: -1920, y: 120, w: 1920, h: 1200, scale: 1.0, primary: false };
+        let bottom = strip_rect(&m, false, 60);
+        assert_eq!((bottom.left, bottom.top, bottom.right, bottom.bottom), (-1920, 1260, 0, 1320));
+        let top = strip_rect(&m, true, 60);
+        assert_eq!((top.left, top.top, top.right, top.bottom), (-1920, 120, 0, 180));
+
+        // Full monitor work area leaves the strip uncovered.
+        assert!(strip_uncovered((-1920, 120, 0, 1320), &m, false, 60));
+        assert!(strip_uncovered((-1920, 120, 0, 1320), &m, true, 60));
+        // Exact reservation or extra space reserved by another bar is covered.
+        assert!(!strip_uncovered((-1920, 120, 0, 1260), &m, false, 60));
+        assert!(!strip_uncovered((-1920, 120, 0, 1200), &m, false, 60));
+        assert!(!strip_uncovered((-1920, 180, 0, 1320), &m, true, 60));
+        assert!(!strip_uncovered((-1920, 220, 0, 1320), &m, true, 60));
+        assert!(!strip_uncovered((-1920, 120, 0, 1320), &m, false, 0));
+    }
+
+    #[test]
     #[ignore = "shows the real desktop twice, run with Smooth replacing the taskbar"]
     fn show_desktop_minimizes_and_restores_a_window() {
         unsafe {
@@ -312,24 +331,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn strip_rect_and_work_area_check_top_and_bottom() {
-        let m = crate::util::Monitor { id: 1, name: String::new(), x: -1920, y: 120, w: 1920, h: 1200, scale: 1.0, primary: false };
-        let bottom = strip_rect(&m, false, 60);
-        assert_eq!((bottom.left, bottom.top, bottom.right, bottom.bottom), (-1920, 1260, 0, 1320));
-        let top = strip_rect(&m, true, 60);
-        assert_eq!((top.left, top.top, top.right, top.bottom), (-1920, 120, 0, 180));
-
-        // Full monitor work area leaves the strip uncovered.
-        assert!(strip_uncovered((-1920, 120, 0, 1320), &m, false, 60));
-        assert!(strip_uncovered((-1920, 120, 0, 1320), &m, true, 60));
-        // Exact reservation or extra space reserved by another bar is covered.
-        assert!(!strip_uncovered((-1920, 120, 0, 1260), &m, false, 60));
-        assert!(!strip_uncovered((-1920, 120, 0, 1200), &m, false, 60));
-        assert!(!strip_uncovered((-1920, 180, 0, 1320), &m, true, 60));
-        assert!(!strip_uncovered((-1920, 220, 0, 1320), &m, true, 60));
-        assert!(!strip_uncovered((-1920, 120, 0, 1320), &m, false, 0));
-    }
     #[test]
     #[ignore = "opens a window of Windows for a moment"]
     fn the_run_window_comes_to_the_front() {

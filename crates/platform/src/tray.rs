@@ -401,6 +401,19 @@ unsafe fn lend_tasks(h: HWND) -> isize {
 }
 
 const RAISE: usize = 1;
+const REMIND: usize = 2;
+
+unsafe extern "system" fn post_taskbar_created(h: HWND, msg: LPARAM) -> BOOL {
+    let _ = unsafe { PostMessageW(Some(h), msg.0 as u32, WPARAM(0), LPARAM(0)) };
+    BOOL(1)
+}
+
+fn broadcast_taskbar_created() {
+    let msg = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
+    // HWND_BROADCAST does not reach some tray apps. Post to every top-level window instead, as
+    // Windows itself does when the taskbar is created again.
+    let _ = unsafe { EnumWindows(Some(post_taskbar_created), LPARAM(msg as isize)) };
+}
 
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
@@ -430,7 +443,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                                 events.push((host.post.clone(), Event::Icons(host.icons.clone())));
                             }
                         }
-                        None => ok = LRESULT(0),
+                        None => {
+                            // Removing an icon that is not here still worked; apps often delete
+                            // before adding theirs back on TaskbarCreated.
+                            ok = if r.what == DELETE { LRESULT(1) } else { LRESULT(0) };
+                        }
                     }
                     if r.what <= MODIFY && r.flags & NIF_INFO.0 != 0 && !r.info.is_empty() {
                         events.push((host.post.clone(), Event::Balloon { hwnd: r.hwnd, title: r.title.clone(), body: r.info.clone() }));
@@ -440,6 +457,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     p(e);
                 }
                 ok
+            }
+            WM_TIMER if w.0 == REMIND => {
+                let _ = KillTimer(Some(h), REMIND);
+                broadcast_taskbar_created();
+                LRESULT(0)
             }
             WM_TIMER => {
                 let bar = lend_tasks(h);
@@ -460,8 +482,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 if let Some((p, i)) = dead {
                     p(Event::Icons(i));
                 }
+                let created = RegisterWindowMessageW(w!("TaskbarCreated"));
                 for owner in ask {
-                    let _ = PostMessageW(Some(hwnd(owner)), RegisterWindowMessageW(w!("TaskbarCreated")), WPARAM(0), LPARAM(0));
+                    let _ = PostMessageW(Some(hwnd(owner)), created, WPARAM(0), LPARAM(0));
                 }
                 LRESULT(0)
             }
@@ -474,6 +497,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 PostQuitMessage(0);
                 LRESULT(0)
             }
+            // Our own broadcast reaches this window too; Explorer must not be told its taskbar
+            // was created again, or it races us for the icons apps add back.
+            m if m == RegisterWindowMessageW(w!("TaskbarCreated")) => LRESULT(0),
             // Everything else that programs ask of the taskbar goes to the real one.
             _ if m >= WM_USER => forward(m, w, l),
             _ => DefWindowProcW(h, m, w, l),
@@ -505,7 +531,10 @@ pub fn start(post: Post<Event>) {
         let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         WINDOW.store(id(h), Relaxed);
         SetTimer(Some(h), RAISE, 2000, None);
-        let _ = SendNotifyMessageW(HWND_BROADCAST, RegisterWindowMessageW(w!("TaskbarCreated")), WPARAM(0), LPARAM(0));
+        broadcast_taskbar_created();
+        // Some programs miss TaskbarCreated while the tray changes hands. Ask once more after
+        // everything has settled, as Windows 11 itself sometimes loses the first message.
+        SetTimer(Some(h), REMIND, 5000, None);
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
             DispatchMessageW(&m);
