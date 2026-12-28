@@ -3,6 +3,27 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.2
+
+### New
+
+- The pill, status, tray icons and AI limits now live in a fixed island at the top centre of the main screen,
+  with Windows-style glass and a matching strip behind it. Choose its islands and whether it stays on the main
+  screen only under Settings → Bar. The bottom bar keeps the apps.
+- The Start button on the bar shows the Windows logo instead of four drops.
+- Settings are redesigned: a sidebar with search (Ctrl+K), sections, page descriptions and About pinned at the
+  bottom with the version, and cards that join related rows with thin dividers. Smooth has a new mark and icon:
+  four drops rising in a curve, the last one in the accent colour.
+- Tooltips above the top island carry a deeper shadow of their own.
+
+### Better
+
+- Dismissed notifications stay dismissed after a restart, and clearing the list remembers what the panel showed.
+- Tray icons come back after Explorer restarts, with a second reminder for programs that miss the first.
+- Quick settings wait for their opening animation to land before reading Wi-Fi, brightness and power again, so
+  they no longer stutter as they open.
+- Pictures in scrolled lists load right away, and the bottom bar no longer reserves screen space for itself.
+
 ## 0.6.1
 
 Fork release with the changes of this fork on top of 0.6.0.

@@ -52,7 +52,7 @@ pantalla; hay tema claro y oscuro, control por teclado en todas partes y soporte
 
 ## Cambios de este fork
 
-Versión **0.6.1**. Cada punto se explica abajo o en la sección correspondiente.
+Versión **0.6.2**. Cada punto se explica abajo o en la sección correspondiente.
 
 | Mejora | Cómo se usa | Qué resuelve |
 |---|---|---|
@@ -66,7 +66,11 @@ Versión **0.6.1**. Cada punto se explica abajo o en la sección correspondiente
 | Animación de apertura y cierre de paneles | Automática al abrir o cerrar paneles y tarjetas | Los paneles propios salen de su icono, vuelven a él o se abren con un leve rebote |
 | Sin banners duplicados | Automático mientras *Mostrar vistas previas* o *No molestar* estén activos | Oculta el banner nativo de Windows para que cada notificación aparezca una sola vez |
 | Límites de IA en vivo | Configuración → Límites de IA | Lee los límites de Claude y OpenCode / OpenChamber con las credenciales locales |
-| Acomodo de islas | Orden `ai, pill, apps, status` | Pill junto a los límites de IA y apps al centro |
+| Isla superior fija | Configuración → Barra → Isla arriba | Pill, estado, bandeja e IA comparten una cápsula fija arriba; la barra inferior queda para las apps |
+| Ajustes rediseñados | Icono de Ajustes del menú de la isla | Sidebar con búsqueda Ctrl+K, secciones, descripciones y tarjetas agrupadas; nuevo logo e icono |
+| Icono de Inicio de Windows | Barra inferior | Reemplaza los cuatro puntos por el logo de Windows |
+| Notificaciones que no vuelven | Automático | Lo descartado o limpiado no reaparece al reabrir el panel ni tras reiniciar Smooth |
+| Iconos de bandeja tras reiniciar Explorer | Automático | Los programas recuperan sus iconos con un segundo aviso si pierden el primero |
 | Traducciones | 15 idiomas | Textos nuevos traducidos en todos los idiomas que ya trae Smooth |
 
 Las animaciones respetan la opción de Windows de mostrar poco movimiento. Si la captura de ventana o el overlay fallan,
