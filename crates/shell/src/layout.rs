@@ -18,7 +18,9 @@ pub const STRIP: f32 = bar::PILL_H + MARGIN * 2.0 - 4.0;
 pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>) -> Vec<(Island, Rect)> {
     let top_items = st.cfg.bar.top_items();
     let has_top = st.cfg.bar.top_on(ctx.monitor, st.main);
-    let order: Vec<Island> = st.cfg.bar.order.iter().copied().filter(|i| !has_top || !top_items.contains(i)).collect();
+    // The other screens keep only the apps on their bar; the rest belongs to the main screen.
+    let other_screen = ctx.monitor != st.main;
+    let order: Vec<Island> = st.cfg.bar.order.iter().copied().filter(|i| !has_top || !top_items.contains(i)).filter(|i| !other_screen || *i == Island::Apps).collect();
     let order = &order;
     let mid = order.iter().position(|i| *i == Island::Pill).unwrap_or(0);
     let mut items: Vec<_> = order.iter().map(|i| Item { kind: *i, w: if *i == Island::Apps { 0.0 } else { bar::size(st, sh, *ctx, *i).0 } }).collect();
@@ -286,13 +288,12 @@ mod tests {
         st.cfg.bar.order = vec![Island::Pill, Island::Apps, Island::Status, Island::Tray, Island::Ai];
         st.cfg.bar.top.enabled = true;
         st.cfg.bar.top.all_screens = false;
-        // A second screen keeps all its islands on the bottom bar and no strip.
+        // A second screen carries only the apps on the bottom bar and no strip.
         let mut other = Ctx { apps: 0, monitor: 2, w: 1920.0, h: 1080.0 };
         let secondary = islands(&st, &sh, &mut other, None);
         assert!(!secondary.iter().any(|(i, _)| *i == Island::Top));
-        for kept in [Island::Pill, Island::Status, Island::Ai] {
-            assert!(secondary.iter().any(|(i, _)| *i == kept), "{kept:?} stays on the other screen");
-        }
+        assert!(secondary.iter().any(|(i, _)| *i == Island::Apps));
+        assert!(secondary.iter().all(|(i, _)| *i == Island::Apps), "only the apps on the other screen: {secondary:?}");
         let toast = toast(&st, other, (400.0, 80.0));
         assert!(toast.y < bar::TOP_STRIP + 14.0, "no strip is kept clear on the other screen");
         // The main screen carries the top island and leaves only the apps below.

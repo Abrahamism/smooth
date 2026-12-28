@@ -5,6 +5,11 @@ those who use Smooth: what they will notice, in plain words.
 
 ## 0.6.4
 
+### Better
+
+- On the other screens the bar now carries only the apps; the pill, clock, tray and AI limits stay on the
+  main screen.
+
 ### Fixed
 
 - Native Windows notification banners with buttons or a picture are now hidden as well, so notifications
