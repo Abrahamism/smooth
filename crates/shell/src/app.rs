@@ -346,6 +346,7 @@ impl App {
         // in build would queue a strip helper per screen ahead of that request.
         a.take_over();
         // Everything else arrives while the bar is already there.
+        wins::hide_banners(!a.run.trial && a.st.cfg.reads_notifications() && (a.st.cfg.alerts.in_pill || a.st.cfg.alerts.do_not_disturb));
         wins::watch(a.link.post(Msg::Windows));
         os::privacy::watch(a.link.post(Msg::InUse));
         os::apps::watch(a.link.post(|()| Msg::AppsChanged));
@@ -2132,6 +2133,7 @@ impl App {
             self.st.notes.clear();
             self.st.notes_denied = false;
         }
+        wins::hide_banners(!self.run.trial && now.reads_notifications() && (now.alerts.in_pill || now.alerts.do_not_disturb));
         if was.ai != now.ai {
             self.after(Tick::Limits, 0);
         }

@@ -64,6 +64,7 @@ Versión **0.6.1**. Cada punto se explica abajo o en la sección correspondiente
 | Vistas previas flotantes | Configuración → Notificaciones | Notificaciones y capturas se muestran fuera de la barra, en la posición elegida |
 | Efecto genie al minimizar y restaurar | Clic en el icono de una app activa o minimizada | La ventana se encoge hacia su icono y vuelve desde él con una animación fluida |
 | Animación de apertura y cierre de paneles | Automática al abrir o cerrar paneles y tarjetas | Los paneles propios salen de su icono, vuelven a él o se abren con un leve rebote |
+| Sin banners duplicados | Automático mientras *Mostrar vistas previas* o *No molestar* estén activos | Oculta el banner nativo de Windows para que cada notificación aparezca una sola vez |
 | Límites de IA en vivo | Configuración → Límites de IA | Lee los límites de Claude y OpenCode / OpenChamber con las credenciales locales |
 | Acomodo de islas | Orden `ai, pill, apps, status` | Pill junto a los límites de IA y apps al centro |
 | Traducciones | 15 idiomas | Textos nuevos traducidos en todos los idiomas que ya trae Smooth |

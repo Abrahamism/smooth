@@ -14,6 +14,7 @@ use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::EnhancedStorage::*;
 use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
+use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Accessibility::*;
@@ -643,6 +644,50 @@ pub fn hide_bubble(h: isize) {
     }
 }
 
+/// Whether Smooth is showing notification previews, so Windows does not need to show its own banner too.
+static HIDE_BANNERS: AtomicBool = AtomicBool::new(false);
+pub fn hide_banners(on: bool) {
+    HIDE_BANNERS.store(on, Relaxed);
+}
+
+/// The small ShellExperienceHost window in which Windows draws a notification banner.
+fn is_banner(h: HWND) -> bool {
+    if class(h) != "Windows.UI.Core.CoreWindow" {
+        return false;
+    }
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+    file_stem(&process_path(pid).unwrap_or_default()).eq_ignore_ascii_case("ShellExperienceHost") && is_bubble(h)
+}
+fn hide_banner(h: HWND) -> bool {
+    if HIDE_BANNERS.load(Relaxed) && is_banner(h) {
+        // Not waiting: the banner is animated by the shell, and hiding it never hangs with it.
+        unsafe {
+            let _ = ShowWindowAsync(h, SW_HIDE);
+        }
+        return true;
+    }
+    false
+}
+fn shell_experience_pid() -> u32 {
+    unsafe {
+        let Ok(s) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return 0 };
+        let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut pid = 0;
+        let mut more = Process32FirstW(s, &mut e).is_ok();
+        while more {
+            let n = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(e.szExeFile.len());
+            if String::from_utf16_lossy(&e.szExeFile[..n]).eq_ignore_ascii_case("ShellExperienceHost.exe") {
+                pid = e.th32ProcessID;
+                break;
+            }
+            more = Process32NextW(s, &mut e).is_ok();
+        }
+        let _ = CloseHandle(s);
+        pid
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Change {
     /// Something appeared, disappeared, moved between desktops, was dropped somewhere or minimised.
@@ -683,6 +728,9 @@ pub fn watch(post: Post<Change>) {
             // It may be on another screen now, which changes the list.
             EVENT_SYSTEM_MOVESIZEEND => Change::List,
             EVENT_OBJECT_LOCATIONCHANGE => {
+                if hide_banner(h) {
+                    return;
+                }
                 let now = Instant::now();
                 if unsafe { GetAncestor(h, GA_ROOT) } != h || MOVED.get().is_some_and(|t| now - t < MOVES) {
                     return;
@@ -690,7 +738,14 @@ pub fn watch(post: Post<Change>) {
                 MOVED.set(Some(now));
                 Change::Moved
             }
+            EVENT_OBJECT_NAMECHANGE => {
+                hide_banner(h);
+                return;
+            }
             EVENT_OBJECT_SHOW => {
+                if hide_banner(h) {
+                    return;
+                }
                 match class(h).as_str() {
                     "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" => {}
                     ISLAND if is_bubble(h) => return tell(Change::Bubble(id(h))),
@@ -740,6 +795,14 @@ pub fn watch(post: Post<Change>) {
             (EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW),
         ] {
             SetWinEventHook(a, b, None, Some(hook), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        }
+        // The window of a notification is shown without EVENT_OBJECT_SHOW on Windows 11: it moves into
+        // place and changes its name instead. Listen to that shell host alone; it costs nothing while idle.
+        let shell = shell_experience_pid();
+        if shell != 0 {
+            for e in [EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_NAMECHANGE] {
+                SetWinEventHook(e, e, None, Some(hook), shell, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+            }
         }
         follow(GetForegroundWindow());
         let mut m = MSG::default();
