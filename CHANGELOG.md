@@ -3,6 +3,13 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.4
+
+### Fixed
+
+- Native Windows notification banners with buttons or a picture are now hidden as well, so notifications
+  that arrive that way no longer appear twice next to Smooth's own preview.
+
 ## 0.6.3
 
 ### New

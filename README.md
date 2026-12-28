@@ -52,11 +52,12 @@ pantalla; hay tema claro y oscuro, control por teclado en todas partes y soporte
 
 ## Cambios de este fork
 
-Versión **0.6.3**. Cada punto se explica abajo o en la sección correspondiente.
+Versión **0.6.4**. Cada punto se explica abajo o en la sección correspondiente.
 
 | Mejora | Cómo se usa | Qué resuelve |
 |---|---|---|
 | Notificaciones y capturas al instante | X en cada vista previa | Oculta la notificación o la captura al momento, sin esperar el tiempo configurado |
+| Sin banner nativo duplicado | Automático con las vistas previas activas | También oculta las notificaciones de Windows con botones o imagen |
 | Acciones de la campanita arriba | Mostrar todo y Borrar todo sobre la lista | Siguen a la vista aunque la lista sea larga; Borrar todo queda solo en el panel |
 | Ajustes → Barra en dos grupos | Isla superior y barra por separado | Deja claro dónde vive cada isla; el interruptor de límites de IA controla su lugar real |
 | Menú de Inicio completo | Clic derecho en Inicio | Configuración de Smooth, Administrador de tareas, Configuración de Windows y Terminal |

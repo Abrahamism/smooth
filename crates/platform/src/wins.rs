@@ -650,6 +650,14 @@ pub fn hide_banners(on: bool) {
     HIDE_BANNERS.store(on, Relaxed);
 }
 
+/// A notification banner stays in a corner, but with a logo, buttons or a picture it is taller than
+/// the tiny Explorer bubbles. The notification centre takes most of the screen, so anything under
+/// half the screen's width and height is a banner.
+fn banner_size(r: RECT, screen: RECT) -> bool {
+    let size = |r: RECT| (r.right - r.left, r.bottom - r.top);
+    let ((w, h), (sw, sh)) = (size(r), size(screen));
+    w > 0 && h > 0 && w * 2 < sw && h * 2 < sh
+}
 /// The small ShellExperienceHost window in which Windows draws a notification banner.
 fn is_banner(h: HWND) -> bool {
     if class(h) != "Windows.UI.Core.CoreWindow" {
@@ -657,7 +665,14 @@ fn is_banner(h: HWND) -> bool {
     }
     let mut pid = 0;
     unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
-    file_stem(&process_path(pid).unwrap_or_default()).eq_ignore_ascii_case("ShellExperienceHost") && is_bubble(h)
+    if !file_stem(&process_path(pid).unwrap_or_default()).eq_ignore_ascii_case("ShellExperienceHost") {
+        return false;
+    }
+    unsafe {
+        let mut r = RECT::default();
+        let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        GetWindowRect(h, &mut r).is_ok() && GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut m).as_bool() && banner_size(r, m.rcMonitor)
+    }
 }
 fn hide_banner(h: HWND) -> bool {
     if HIDE_BANNERS.load(Relaxed) && is_banner(h) {
@@ -923,6 +938,19 @@ mod tests {
         assert!(!bubble_size(screen, screen), "Task View");
         assert!(!bubble_size(RECT { left: 2200, top: 300, right: 3500, bottom: 700 }, screen), "Alt+Tab");
         assert!(!bubble_size(RECT::default(), screen));
+    }
+    #[test]
+    fn a_banner_with_buttons_or_a_picture_is_still_a_banner() {
+        let screen = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let plain = RECT { left: 1524, top: 928, right: 1920, bottom: 1080 };
+        let actions = RECT { left: 1524, top: 867, right: 1920, bottom: 1080 };
+        let picture = RECT { left: 1524, top: 748, right: 1920, bottom: 1080 };
+        let centre = RECT { left: 1380, top: 250, right: 1920, bottom: 1080 };
+        assert!(banner_size(plain, screen));
+        assert!(banner_size(actions, screen), "buttons make it taller than a sixth of the screen");
+        assert!(banner_size(picture, screen), "a picture makes it taller still");
+        assert!(!banner_size(centre, screen), "the notification centre is not a banner");
+        assert!(!banner_size(RECT::default(), screen));
     }
     #[test]
     fn click_through_and_overlay_styles() {
