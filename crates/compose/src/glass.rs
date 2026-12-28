@@ -405,6 +405,42 @@ impl Glass {
         }
         fade(&self.root, Some(0.0), 1.0, time.mul_f32(0.58), Duration::ZERO)
     }
+    /// Come in from `from` pixels above or below, sliding into place while fading in.
+    pub fn slide_in(&self, from: f32, time: Duration) -> Result<()> {
+        self.show()?;
+        if time.is_zero() {
+            return self.root.SetOffset(Vector3 { X: 0.0, Y: 0.0, Z: 0.0 });
+        }
+        self.root.SetOffset(Vector3 { X: 0.0, Y: from, Z: 0.0 })?;
+        let c = self.root.Compositor()?;
+        let out = c.CreateCubicBezierEasingFunction(Vector2 { X: 0.215, Y: 0.61 }, Vector2 { X: 0.355, Y: 1.0 })?;
+        let a = c.CreateScalarKeyFrameAnimation()?;
+        a.InsertKeyFrame(0.0, from)?;
+        a.InsertKeyFrameWithEasingFunction(1.0, 0.0, &out)?;
+        a.SetDuration(span(time))?;
+        self.root.StartAnimation(h!("Offset.Y"), &a)?;
+        fade(&self.root, Some(0.0), 1.0, time.mul_f32(0.7), Duration::ZERO)
+    }
+    /// Leave by `to` pixels above or below while fading away.
+    pub fn slide_out(&self, to: f32, time: Duration) -> Result<()> {
+        if time.is_zero() || !self.visible() {
+            return self.hide();
+        }
+        self.visible.set(false);
+        self.fade_until.set(Some(Instant::now() + time));
+        let c = self.root.Compositor()?;
+        let inside = c.CreateCubicBezierEasingFunction(Vector2 { X: 0.55, Y: 0.055 }, Vector2 { X: 0.675, Y: 0.19 })?;
+        let a = c.CreateScalarKeyFrameAnimation()?;
+        a.InsertKeyFrame(0.0, 0.0)?;
+        a.InsertKeyFrameWithEasingFunction(1.0, to, &inside)?;
+        a.SetDuration(span(time))?;
+        self.root.StartAnimation(h!("Offset.Y"), &a)?;
+        let o = c.CreateScalarKeyFrameAnimation()?;
+        o.InsertKeyFrame(0.0, 1.0)?;
+        o.InsertKeyFrameWithEasingFunction(1.0, 0.0, &inside)?;
+        o.SetDuration(span(time))?;
+        self.root.StartAnimation(h!("Opacity"), &o)
+    }
     pub fn pop_out(&self, time: Duration) -> Result<()> {
         if time.is_zero() || !self.visible() {
             return self.hide();

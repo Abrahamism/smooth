@@ -61,7 +61,7 @@ Versión **0.6.1**. Cada punto se explica abajo o en la sección correspondiente
 | Volumen en el reproductor | Barra inferior del panel de música | Sube o silencia el volumen de la app que suena sin abrir otro panel |
 | Campanita de notificaciones | Punto de no leídos junto a la fecha; Win+N | Abre las notificaciones sin pasar por el panel de inicio completo |
 | Paneles más compactos | Ancho y tipografía reducidos; 4 semanas de calendario por defecto | Más contenido útil en menos espacio; el calendario admite mes completo |
-| Vistas previas flotantes | Configuración → Notificaciones | Notificaciones y capturas se muestran fuera de la barra, en la posición elegida |
+| Vistas previas flotantes | Configuración → Notificaciones | Notificaciones y capturas se muestran fuera de la barra; entran y salen deslizándose desde la posición elegida |
 | Efecto genie al minimizar y restaurar | Clic en el icono de una app activa o minimizada | La ventana se encoge hacia su icono y vuelve desde él con una animación fluida |
 | Animación de apertura y cierre de paneles | Automática al abrir o cerrar paneles y tarjetas | Los paneles propios salen de su icono, vuelven a él o se abren con un leve rebote |
 | Sin banners duplicados | Automático mientras *Mostrar vistas previas* o *No molestar* estén activos | Oculta el banner nativo de Windows para que cada notificación aparezca una sola vez |

@@ -72,6 +72,16 @@ fn card_mouth(r: Rect) -> Rect {
     rect(r.cx() - 28.0, r.bottom() - 10.0, 56.0, 10.0)
 }
 
+/// How far off the screen a preview card starts and ends: beyond the edge it sits beside.
+fn toast_slide(st: &State, r: Rect, scale: f32) -> f32 {
+    let distance = (r.h + 56.0) * scale;
+    if st.cfg.alerts.preview.top() {
+        -distance
+    } else {
+        distance
+    }
+}
+
 /// A picture of a panel and its geometry, ready to fly out of `mouth` or back into it.
 fn panel_edges(r: Rect, scale: f32, mouth: Rect, monitor: &Monitor) -> (Edges, Edges, bool) {
     let q = px(r, scale);
@@ -247,9 +257,8 @@ pub struct Overlay {
     hide_at: Option<Instant>,
     /// The genie of our own panels, coming out of their icon or going back into it.
     flights: Vec<panelflight::Flight>,
-    /// Where the open popover and notification card come from, to put them back there when they close.
+    /// Where the open popover comes from, to put it back there when it closes.
     pop_mouth: Option<Rect>,
-    toast_mouth: Option<Rect>,
 }
 
 impl Overlay {
@@ -314,7 +323,6 @@ impl Overlay {
             hide_at: None,
             flights: vec![],
             pop_mouth: None,
-            toast_mouth: None,
         };
         win::visible(show, true);
         win::visible(input, true);
@@ -514,14 +522,9 @@ impl Overlay {
                     let quick = s.what == p.what || matches!((&s.what, &p.what), (What::Windows(_), What::Windows(_)));
                     s.update(&cx, &p.what, r, dirty, if jump { None } else { motion.follow().filter(|_| quick).or(motion.panel()) })?;
                     // The same popover changed panels: it now belongs to the icon that opened the new one.
-                    if let Some(target) = genie_target {
-                        match target {
-                            GenieTarget::Pop => {
-                                let mouth = if p.from.w > 0.0 && p.from.h > 0.0 { p.from } else { card_mouth(r) };
-                                self.pop_mouth = Some(mouth);
-                            }
-                            GenieTarget::Toast => self.toast_mouth = Some(card_mouth(r)),
-                        }
+                    if genie_target.is_some() {
+                        let mouth = if p.from.w > 0.0 && p.from.h > 0.0 { p.from } else { card_mouth(r) };
+                        self.pop_mouth = Some(mouth);
                     }
                 }
                 (None, Some(p)) => {
@@ -532,13 +535,11 @@ impl Overlay {
                     self.panels.Children()?.InsertAtTop(&s.glass.root)?;
                     // A popover comes out of its button like a window out of its icon; a panel in the middle keeps blooming.
                     let flown = genie_target.and_then(|target| {
-                        let mouth = if target == GenieTarget::Pop && p.from.w > 0.0 && p.from.h > 0.0 { p.from } else { card_mouth(r) };
+                        let mouth = if p.from.w > 0.0 && p.from.h > 0.0 { p.from } else { card_mouth(r) };
                         let f = open_flight(&self.gfx, &self.panels, self.ctx, &self.m, self.scale, st, motion, &p.what, r, mouth, target)?;
                         self.flights.retain(|old| old.target != target);
                         self.flights.push(f);
-                        if target == GenieTarget::Pop {
-                            self.pop_mouth = Some(mouth);
-                        }
+                        self.pop_mouth = Some(mouth);
                         Some(())
                     });
                     if flown.is_some() {
@@ -628,45 +629,17 @@ impl Overlay {
             let size = views::size(st, &self.gfx.shared, self.ctx, &what);
             let r = layout::toast(st, self.ctx, size);
             match &mut self.toast {
-                Some(t) => {
-                    t.update(&cx, &what, r, dirty, motion.panel())?;
-                    self.toast_mouth = Some(card_mouth(r));
-                }
+                Some(t) => t.update(&cx, &what, r, dirty, motion.panel())?,
                 None => {
                     let t = Surface::new(&cx, &self.style, (self.m.w as f32, self.m.h as f32), &what, r, (0.5, 0.5))?;
                     self.panels.Children()?.InsertAtTop(&t.glass.root)?;
-                    let mouth = card_mouth(r);
-                    let flown = open_flight(&self.gfx, &self.panels, self.ctx, &self.m, self.scale, st, motion, &what, r, mouth, GenieTarget::Toast).map(|f| {
-                        self.flights.retain(|old| old.target != GenieTarget::Toast);
-                        self.flights.push(f);
-                        self.toast_mouth = Some(mouth);
-                    });
-                    if flown.is_none() {
-                        let top = matches!(st.cfg.alerts.preview, smooth_core::config::PreviewPos::TopLeft | smooth_core::config::PreviewPos::TopCenter | smooth_core::config::PreviewPos::TopRight);
-                        let lift = if top { -10.0 } else { 10.0 } * self.scale;
-                        let bounce = motion.style != smooth_motion::Style::Calm;
-                        t.glass.bloom_in((r.cx() * self.scale, r.cy() * self.scale), motion.opening(), lift, bounce)?;
-                    }
+                    t.glass.slide_in(toast_slide(st, r, self.scale), motion.opening())?;
                     self.toast = Some(t);
                 }
             }
         } else if let Some(t) = self.toast.take() {
-            self.flights.retain(|f| f.target != GenieTarget::Toast);
-            let mut closed = false;
-            if let Some(mouth) = self.toast_mouth.take() {
-                if let Some(f) = close_flight(&self.gfx, &self.panels, self.ctx, &self.m, self.scale, st, motion, &t.what, t.rect, t.scroll(), mouth, GenieTarget::Toast) {
-                    let _ = self.panels.Children().and_then(|c| c.Remove(&t.glass.root));
-                    self.flights.push(f);
-                    closed = true;
-                }
-            }
-            if !closed {
-                if !t.glass.visible() {
-                    let _ = t.glass.show();
-                }
-                t.glass.pop_out(motion.popover().mul_f32(0.8))?;
-                self.leaving.push((t, None));
-            }
+            t.glass.slide_out(toast_slide(st, t.rect, self.scale), motion.opening())?;
+            self.leaving.push((t, None));
         }
         Ok(())
     }
@@ -675,14 +648,13 @@ impl Overlay {
     /// glass is shown at once.
     fn reconcile_flights(&mut self) {
         let mut show: Vec<GenieTarget> = vec![];
-        let (pop, toast) = (self.pop.as_ref(), self.toast.as_ref());
+        let pop = self.pop.as_ref();
         self.flights.retain(|f| {
             if !f.opening {
                 return true;
             }
             let live = match f.target {
                 GenieTarget::Pop => pop.is_some_and(|s| s.what == f.what),
-                GenieTarget::Toast => toast.is_some_and(|s| s.what == f.what),
             };
             if !live {
                 show.push(f.target);
@@ -692,7 +664,6 @@ impl Overlay {
         for target in show {
             let s = match target {
                 GenieTarget::Pop => self.pop.as_ref(),
-                GenieTarget::Toast => self.toast.as_ref(),
             };
             if let Some(s) = s {
                 let _ = s.glass.show();
@@ -1162,7 +1133,6 @@ impl Overlay {
         for (target, what) in opened {
             let s = match target {
                 GenieTarget::Pop => self.pop.as_ref(),
-                GenieTarget::Toast => self.toast.as_ref(),
             };
             if let Some(s) = s.filter(|s| s.what == what) {
                 let _ = s.glass.show();

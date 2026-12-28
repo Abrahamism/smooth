@@ -21,8 +21,6 @@ const OVERLAP_ROWS: f32 = 1.0;
 pub enum Target {
     /// A panel floating above the bar (calendar, notifications, player, quick settings…).
     Pop,
-    /// A notification or screenshot preview card.
-    Toast,
 }
 
 struct Piece {

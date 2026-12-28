@@ -12,8 +12,9 @@ Fork release with the changes of this fork on top of 0.6.0.
 - The home panel is split into three: date and time, notifications, and the music player. The bell next to the date opens
   notifications, and the music panel opens from the pill.
 - The pill is compact while nothing plays, and the music panel has a volume slider for the app that is playing.
-- Floating previews for notifications and screenshots, with a configurable position under Settings → Notifications. While previews
-  or Do not disturb are on, the native Windows notification banner is hidden so each notification appears once.
+- Floating previews for notifications and screenshots, with a configurable position under Settings → Notifications. They slide in
+  from the configured edge and slide back out the same way. While previews or Do not disturb are on, the native Windows
+  notification banner is hidden so each notification appears once.
 - Genie minimize and restore for app windows, and a bloom or genie animation for panels and notification cards.
 - Live AI plan limits read from Claude and OpenCode / OpenChamber with their local credentials; Codex is still read from
   its local sessions. The OpenCode switch appears as OpenCode under Settings → AI limits.
