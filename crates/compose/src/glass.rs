@@ -184,9 +184,13 @@ impl Glass {
         })
     }
 
+    /// Show or hide the drop shadow of this piece of glass.
+    pub fn set_shadow(&self, on: bool) -> Result<()> {
+        self.shadow.SetIsVisible(on)
+    }
     /// Hide the drop shadow of this piece of glass, for glass that sits against a screen edge.
     pub fn no_shadow(&self) -> Result<()> {
-        self.shadow.SetIsVisible(false)
+        self.set_shadow(false)
     }
 
     /// For glass that lies on other glass. The live backdrop only knows what is behind the window, so

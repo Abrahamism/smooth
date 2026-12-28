@@ -22,7 +22,7 @@ pub fn shot_place(st: &State) -> Option<Rect> {
 pub fn shot_size(st: &State, sh: &Shared) -> (f32, f32) {
     let tw = shot_thumb(st).unwrap_or(44.0);
     let text = sh.measure(tr("Screenshot"), 13.5, 600, None).0.max(sh.measure(tr("Drag it anywhere"), 12.5, 400, None).0).ceil();
-    ((12.0 + tw + 10.0 + text + 16.0).max(250.0), H)
+    ((12.0 + tw + 10.0 + text + 8.0 + 30.0 + 12.0).max(250.0), H)
 }
 
 pub fn draw_shot(ui: &mut Ui) {
@@ -43,6 +43,9 @@ pub fn draw_shot(ui: &mut Ui) {
         _ => ui.p.fill(thumb, SHOT_ROUND, c.track),
     }
     r.cut_left(10.0);
+    let close = r.cut_right(30.0).center(28.0, 28.0);
+    ui.icon_button(close, g::CLOSE, tr("Dismiss"), Act::ShotDismiss);
+    r.cut_right(8.0);
     ui.text(tr("Screenshot"), rect(r.x, a.y + 12.0, r.w, 20.0), 13.5, 600, c.text);
     ui.text(tr("Drag it anywhere"), rect(r.x, a.y + 32.0, r.w, 18.0), 12.5, 400, c.dim);
 }

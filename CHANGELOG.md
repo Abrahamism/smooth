@@ -3,6 +3,28 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.3
+
+### New
+
+- Right-click on Start now opens Smooth settings, Task Manager, Windows settings and Terminal before the same
+  lock, sleep, sign out, restart and shut down actions.
+
+### Better
+
+- Show everything and Clear everything now sit above the list in the bell panel, so they stay within reach when
+  the list is long.
+- Settings → Bar now shows separately the islands on the fixed top island and those on the bar, and the AI
+  limits switch controls its real place instead of doing nothing.
+- Settings no longer shows the static Applied badge in its header; every change already applies as soon as it
+  is made.
+- The screenshot preview now has the same close button as notifications, so it can be hidden at once instead of
+  waiting for its time.
+
+### Fixed
+
+- Tooltips of the fixed top island are flat, without a drop shadow, matching the island and strip above them.
+
 ## 0.6.2
 
 ### New

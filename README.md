@@ -52,7 +52,7 @@ pantalla; hay tema claro y oscuro, control por teclado en todas partes y soporte
 
 ## Cambios de este fork
 
-Versión **0.6.2**. Cada punto se explica abajo o en la sección correspondiente.
+Versión **0.6.3**. Cada punto se explica abajo o en la sección correspondiente.
 
 | Mejora | Cómo se usa | Qué resuelve |
 |---|---|---|

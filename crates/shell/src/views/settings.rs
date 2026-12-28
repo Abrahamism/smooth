@@ -276,16 +276,7 @@ pub fn draw(ui: &mut Ui, p: Page) {
     let head = a.cut_top(58.0);
     let close = rect(head.right() - 30.0, head.y, 30.0, 30.0);
     ui.icon_button(close, g::CLOSE, tr("Close"), Act::Close);
-    let chip_label = tr("Applied");
-    let chip_w = ui.p.measure(chip_label, 11.5, 600) + 34.0;
-    let chip = rect(close.x - 8.0 - chip_w, head.y + 3.0, chip_w, 24.0);
-    ui.p.fill(chip, 12.0, c.accent.alpha(0.14));
-    ui.p.stroke(chip, 12.0, 1.0, c.accent.alpha(0.26));
-    let mut cq = chip.inset(9.0, 0.0);
-    ui.p.icon(g::CHECK, cq.cut_left(11.0), 10.5, c.accent);
-    cq.cut_left(5.0);
-    ui.text(chip_label, cq, 11.5, 600, c.accent);
-    let title_w = (chip.x - head.x - 10.0).max(120.0);
+    let title_w = (close.x - head.x - 10.0).max(120.0);
     ui.text(page(p).1, rect(head.x, head.y - 2.0, title_w, 32.0), 22.0, 600, c.text);
     ui.text(subtitle(p), rect(head.x, head.y + 31.0, title_w, 19.0), 12.5, 400, c.faint);
     a.cut_top(6.0);
@@ -473,6 +464,27 @@ fn group_bg(ui: &mut Ui, r: Rect, first: bool, last: bool) {
     }
 }
 
+/// Switches the AI limits island on or off where it really lives.
+fn ai_switch(top: bool, on: bool) -> Act {
+    Act::Set(Rc::new(move |c: &mut Config| {
+        if top {
+            if on {
+                c.bar.top.order.retain(|x| *x != Island::Ai);
+                c.bar.order.retain(|x| *x != Island::Ai);
+            } else {
+                if !c.bar.top.order.contains(&Island::Ai) {
+                    c.bar.top.order.push(Island::Ai);
+                }
+                c.bar.order.retain(|x| *x != Island::Ai);
+            }
+        } else if on {
+            c.bar.order.retain(|x| *x != Island::Ai);
+        } else {
+            c.bar.order.push(Island::Ai);
+        }
+    }))
+}
+
 macro_rules! picks {
     ($cur:expr, $a:ident . $b:ident; $($label:expr => $val:expr),+ $(,)?) => {
         &[$(($label, $cur == $val, Rc::new(|c: &mut Config| c.$a.$b = $val) as Change)),+]
@@ -566,10 +578,23 @@ fn rows(l: &mut List, p: Page) {
                 Hide::Covered => l.note(tr("The bar leaves while a window reaches it. The pill still comes out for notifications, codes and the volume.")),
                 Hide::Always => l.note(tr("The pill still comes out for notifications, codes and the volume.")),
             }
-            l.section(tr("Islands"));
+            let top_on = cfg.bar.top.enabled;
+            let top = cfg.bar.top_items();
+            if top_on {
+                l.section(tr("On the top island"));
+                l.note(tr("The pill, clock and status always stay here"));
+                if top.contains(&Island::Tray) {
+                    l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
+                }
+                let on = top.contains(&Island::Ai) || cfg.bar.order.contains(&Island::Ai);
+                l.switch(tr("AI limits"), "", on, ai_switch(true, on));
+            }
+            l.section(tr("On the bar"));
             l.note(tr("Drag islands along the bar to arrange them."));
-            l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
-            for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && *i != Island::Tray) {
+            if !top.contains(&Island::Tray) {
+                l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
+            }
+            for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && *i != Island::Tray && !(top_on && *i == Island::Ai)) {
                 let on = cfg.bar.order.contains(&i);
                 l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
             }
@@ -720,7 +745,7 @@ fn rows(l: &mut List, p: Page) {
                     l.pick(&p.name, &sub, &[(tr("On the bar"), Seat::Bar), (tr("In the panel"), Seat::Panel), (tr("Hidden"), Seat::Hidden)].map(|(n, s)| (n, seat == s, to(s))));
                 }
             }
-            l.section(tr("On the bar"));
+            l.section(if cfg.bar.top.enabled { tr("On the top island") } else { tr("On the bar") });
             l.pick(
                 tr("How much to show"),
                 tr("A click always shows everything"),
@@ -728,8 +753,9 @@ fn rows(l: &mut List, p: Page) {
             );
             l.pick(tr("Numbers and rings show"), "", picks!(cfg.ai.count, ai.count; tr("What is left") => Count::Left, tr("What is used") => Count::Used));
             l.pick(tr("Which limit"), "", picks!(cfg.ai.number, ai.number; tr("The most used") => Number::Fullest, tr("Session") => Number::Session, tr("Week") => Number::Week));
-            let on = cfg.bar.order.contains(&Island::Ai);
-            l.switch(tr("Show this island"), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != Island::Ai) } else { c.bar.order.push(Island::Ai) })));
+            let top_on = cfg.bar.top.enabled;
+            let on = if top_on { cfg.bar.top_items().contains(&Island::Ai) || cfg.bar.order.contains(&Island::Ai) } else { cfg.bar.order.contains(&Island::Ai) };
+            l.switch(tr("Show this island"), "", on, ai_switch(top_on, on));
             l.section(tr("Notifications"));
             l.toggle(tr("Tell me about my limits"), tr("When one is nearly used up, and when it is back"), cfg.ai.warn, |c| c.ai.warn ^= true);
         }

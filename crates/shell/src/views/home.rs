@@ -11,6 +11,8 @@ use smooth_core::{rect, Rect};
 const W: f32 = 420.0;
 const PAD: f32 = 16.0;
 const LIST: f32 = 240.0;
+/// The row of actions above a list, and the gap under it.
+const ACTIONS: f32 = 30.0;
 
 fn tabs(st: &State) -> Vec<Tab> {
     let h = &st.cfg.home;
@@ -59,8 +61,11 @@ pub fn hub_size(st: &State, ctx: Ctx) -> (f32, f32) {
     if h.timer {
         y += 48.0 + 8.0;
     }
-    if tab(st).is_some() {
+    if let Some(t) = tab(st) {
         y += 34.0 + 8.0 + LIST;
+        if t != Tab::Todo && rows(st, t) > 0 {
+            y += ACTIONS;
+        }
     }
     y += PAD;
     (W, y.min(ctx.h - 24.0))
@@ -128,12 +133,29 @@ pub fn draw_hub(ui: &mut Ui) {
             .collect();
         ui.segments(a.cut_top(34.0), &items);
         a.cut_top(8.0);
+        let count = rows(st, on);
+        if count > 0 && on != Tab::Todo {
+            let bar = a.cut_top(ACTIONS - 4.0);
+            if on == Tab::Notes {
+                let label = tr("Clear everything");
+                let w = ui.p.measure(label, 13.0, 600) + 24.0;
+                ui.button(rect(bar.right() - w - 4.0, bar.y, w, bar.h), None, label, Kind::Quiet, Act::NotesClear);
+            } else {
+                let show = tr("Show everything");
+                let w = ui.p.measure(show, 13.0, 600) + 24.0;
+                ui.button(rect(bar.x, bar.y, w, bar.h), None, show, Kind::Quiet, Act::Open(What::Clips));
+                let clear = tr("Clear everything");
+                let w = ui.p.measure(clear, 13.0, 600) + 24.0;
+                ui.button(rect(bar.right() - w - 4.0, bar.y, w, bar.h), None, clear, Kind::Quiet, Act::StashClear);
+            }
+            a.cut_top(4.0);
+        }
         let mut list = a.cut_top(LIST);
         if on == Tab::Todo {
             ui.field(list.cut_bottom(32.0), Field::Todo, tr("Add a to-do"), Some(g::ADD), 12.5);
             list.cut_bottom(6.0);
         }
-        let rows = rows(st, on);
+        let rows = count;
         if rows == 0 {
             match on {
                 Tab::Stash => ui.empty(list, g::STASH, tr("Nothing here yet"), tr("What you copy waits here for you")),
@@ -146,8 +168,7 @@ pub fn draw_hub(ui: &mut Ui) {
                 Tab::Notes => ui.empty(list, g::BELL, tr("No notifications"), tr("Enjoy the quiet")),
             }
         } else {
-            let extra = if on == Tab::Todo { 0.0 } else { 34.0 };
-            ui.out.body = Some((list, rows as f32 * row_height(on) + extra));
+            ui.out.body = Some((list, rows as f32 * row_height(on)));
         }
     }
 }
@@ -413,9 +434,6 @@ pub fn body(ui: &mut Ui) {
                     ui.text(&sub, rect(r.x, r.y + 21.0, r.w, 15.0), 11.0, 400, c.dim);
                 }
             }
-            let [more, clear] = a.center(a.w.min(340.0), 28.0).columns(2, 8.0)[..] else { return };
-            ui.button(more, None, tr("Show everything"), Kind::Quiet, Act::Open(What::Clips));
-            ui.button(clear, None, tr("Clear everything"), Kind::Quiet, Act::StashClear);
         }
         Tab::Todo => {
             for (i, t) in st.todos.iter().enumerate() {
@@ -450,7 +468,6 @@ pub fn body(ui: &mut Ui) {
                 let body = if n.body.is_empty() { n.app.clone() } else { n.body.replace('\n', " ") };
                 ui.p.text(&body, rect(r.x, r.y + 21.0, r.w, 24.0), smooth_compose::TextStyle { size: 11.5, weight: 400, align: Align::Left, color: c.dim, wrap: true });
             }
-            ui.button(a.center(170.0, 28.0), None, tr("Clear everything"), Kind::Quiet, Act::NotesClear);
         }
     }
 }

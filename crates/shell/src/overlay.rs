@@ -224,8 +224,6 @@ pub struct Overlay {
     panels: ContainerVisual,
     touch: Touch,
     style: GlassStyle,
-    /// Tooltips sit over both bars, so they carry a deeper shadow of their own.
-    tip_style: GlassStyle,
     /// The top island has a Windows-theme glass of its own, see through or a fixed colour.
     top_style: GlassStyle,
     top_pal: Palette,
@@ -312,7 +310,6 @@ impl Overlay {
             panels,
             touch,
             style: GlassStyle::new(gfx, Backdrop::Solid, scale, Self::shadow(st))?,
-            tip_style: GlassStyle::new(gfx, Backdrop::Solid, scale, Self::shadow(st) * 1.3)?,
             top_style: GlassStyle::new(gfx, Self::top_backdrop(st), scale, Self::shadow(st))?,
             top_pal: Self::top_palette(st),
             top_bg: None,
@@ -418,7 +415,6 @@ impl Overlay {
             }
             None => Backdrop::Live,
         };
-        self.tip_style = GlassStyle::new(&self.gfx, backdrop.clone(), self.scale, Self::shadow(st) * 1.3)?;
         self.style = GlassStyle::new(&self.gfx, backdrop, self.scale, Self::shadow(st))?;
         self.top_style = GlassStyle::new(&self.gfx, Self::top_backdrop(st), self.scale, Self::shadow(st))?;
         self.top_pal = Self::top_palette(st);
@@ -431,8 +427,6 @@ impl Overlay {
         for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.toast, &mut self.cargo].into_iter().flatten()) {
             if matches!(s.what, What::Island(Island::Top)) {
                 s.redo_with(&cx, &self.top_style, &self.top_pal)?;
-            } else if matches!(s.what, What::Tip(_)) {
-                s.redo(&cx, &self.tip_style)?;
             } else {
                 s.redo(&cx, &self.style)?;
             }
@@ -634,6 +628,9 @@ impl Overlay {
                     // From one app to the next the pointer is waiting for the pictures.
                     let quick = s.what == p.what || matches!((&s.what, &p.what), (What::Windows(_), What::Windows(_)));
                     s.update(&cx, &p.what, r, dirty, if jump { None } else { motion.follow().filter(|_| quick).or(motion.panel()) })?;
+                    if matches!(p.what, What::Tip(_)) {
+                        s.glass.set_shadow(p.from.cy() >= cx.ctx.h / 2.0)?;
+                    }
                     // The same popover changed panels: it now belongs to the icon that opened the new one.
                     if genie_target.is_some() {
                         let mouth = if p.from.w > 0.0 && p.from.h > 0.0 { p.from } else { card_mouth(r) };
@@ -644,8 +641,10 @@ impl Overlay {
                     let r = rect_of(&p);
                     let shot = matches!(p.what, What::Shot);
                     let tail = if shot { (0.5, 0.5) } else { anchor };
-                    let style = if matches!(p.what, What::Tip(_)) { &self.tip_style } else { &self.style };
-                    let s = Surface::new(&cx, style, size, &p.what, r, tail)?;
+                    let s = Surface::new(&cx, &self.style, size, &p.what, r, tail)?;
+                    if matches!(p.what, What::Tip(_)) && p.from.cy() < cx.ctx.h / 2.0 {
+                        s.glass.no_shadow()?;
+                    }
                     self.panels.Children()?.InsertAtTop(&s.glass.root)?;
                     // A popover comes out of its button like a window out of its icon; a panel in the middle keeps blooming.
                     let flown = genie_target.and_then(|target| {

@@ -203,6 +203,8 @@ pub enum Act {
     NoteOpen(u32),
     NoteDismiss(u32),
     NotesClear,
+    /// Hide the screenshot preview at once; the picture stays in the clipboard list.
+    ShotDismiss,
     CopyCode,
     Day(Date),
     Month,
