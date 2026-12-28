@@ -325,6 +325,126 @@ pub fn minimize(h: isize) {
         }
     }
 }
+/// What can be seen of a window, without the invisible edges that are there to be grabbed.
+pub fn frame(h: isize) -> Option<RECT> {
+    unsafe {
+        let mut q = RECT::default();
+        if DwmGetWindowAttribute(hwnd(h), DWMWA_EXTENDED_FRAME_BOUNDS, &mut q as *mut _ as _, size_of::<RECT>() as u32).is_err() && GetWindowRect(hwnd(h), &mut q).is_err() {
+            return None;
+        }
+        (q.right > q.left && q.bottom > q.top).then_some(q)
+    }
+}
+/// Can the genie take this window? Not one that is hidden, hung, full screen or run as administrator:
+/// we could not put it away ourselves, or not see it.
+pub fn genie_ok(h: isize) -> bool {
+    unsafe {
+        let w = hwnd(h);
+        IsWindow(Some(w)).as_bool() && IsWindowVisible(w).as_bool() && !IsIconic(w).as_bool() && !cloaked(w) && !hung(h) && fullscreen(h).is_none() && !elevated(pid(w))
+    }
+}
+pub fn iconic(h: isize) -> bool {
+    unsafe { IsIconic(hwnd(h)).as_bool() }
+}
+/// A window that is minimized and that we could bring back.
+pub fn genie_restorable(h: isize) -> bool {
+    unsafe {
+        let w = hwnd(h);
+        IsWindow(Some(w)).as_bool() && IsIconic(w).as_bool() && !hung(h) && !elevated(pid(w))
+    }
+}
+/// Windows plays its own animation when a window is minimized or restored; for a window
+/// we animate ourselves that one has to be off.
+pub fn transitions(h: isize, on: bool) {
+    unsafe {
+        let off = BOOL::from(!on);
+        let _ = DwmSetWindowAttribute(hwnd(h), DWMWA_TRANSITIONS_FORCEDISABLED, &off as *const _ as _, 4);
+    }
+}
+/// How round the corners of a window are, in pixels, on the screen it is on.
+fn corner(h: HWND) -> u32 {
+    unsafe {
+        if IsZoomed(h).as_bool() {
+            return 0;
+        }
+        let (mut dx, mut dy) = (96, 96);
+        let _ = GetDpiForMonitor(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+        (8.0 * dx as f32 / 96.0).round() as u32
+    }
+}
+/// A picture of a window and where it is on the desktop (what can be seen of it).
+/// First what the window draws itself, which no other window covers; if that fails, the screen.
+pub fn snapshot(h: isize) -> Option<(Pixels, RECT)> {
+    let seen = frame(h)?;
+    let w = hwnd(h);
+    let mut shot = printed(w, seen).or_else(|| copied(seen))?;
+    shot.opaque_with_round_corners(corner(w));
+    Some((shot, seen))
+}
+/// A top-down 32 bit bitmap in memory to draw into.
+unsafe fn dib(w: i32, h: i32) -> Option<(HDC, HBITMAP, HGDIOBJ, *mut std::ffi::c_void)> {
+    unsafe {
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() },
+            ..Default::default()
+        };
+        let screen = GetDC(None);
+        let dc = CreateCompatibleDC(Some(screen));
+        let mut bits = std::ptr::null_mut();
+        let bmp = CreateDIBSection(Some(screen), &info, DIB_RGB_COLORS, &mut bits, None, 0);
+        ReleaseDC(None, screen);
+        match bmp {
+            Ok(b) if !bits.is_null() => Some((dc, b, SelectObject(dc, b.into()), bits)),
+            _ => {
+                let _ = DeleteDC(dc);
+                None
+            }
+        }
+    }
+}
+unsafe fn free(dc: HDC, bmp: HBITMAP, old: HGDIOBJ) {
+    unsafe {
+        SelectObject(dc, old);
+        let _ = DeleteObject(bmp.into());
+        let _ = DeleteDC(dc);
+    }
+}
+/// What the window paints, which is the same whatever lies over it.
+fn printed(w: HWND, seen: RECT) -> Option<Pixels> {
+    use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
+    unsafe {
+        let mut whole = RECT::default();
+        GetWindowRect(w, &mut whole).ok()?;
+        let (ww, wh) = (whole.right - whole.left, whole.bottom - whole.top);
+        if ww <= 0 || wh <= 0 || ww > 16384 || wh > 16384 {
+            return None;
+        }
+        let (dc, bmp, old, bits) = dib(ww, wh)?;
+        // PW_RENDERFULLCONTENT: ask the compositor, so that windows that draw on the graphics card show up.
+        let ok = PrintWindow(w, dc, PRINT_WINDOW_FLAGS(2)).as_bool();
+        let all = ok.then(|| Pixels { w: ww as u32, h: wh as u32, bgra: std::slice::from_raw_parts(bits as *const u8, (ww * wh * 4) as usize).to_vec() });
+        free(dc, bmp, old);
+        let all = all?;
+        let part = all.crop((seen.left - whole.left).max(0) as u32, (seen.top - whole.top).max(0) as u32, (seen.right - seen.left) as u32, (seen.bottom - seen.top) as u32)?;
+        (!part.is_blank()).then_some(part)
+    }
+}
+/// What is on the screen there, ours included.
+fn copied(r: RECT) -> Option<Pixels> {
+    unsafe {
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        if w <= 0 || h <= 0 || w > 16384 || h > 16384 {
+            return None;
+        }
+        let (dc, bmp, old, bits) = dib(w, h)?;
+        let screen = GetDC(None);
+        let done = BitBlt(dc, 0, 0, w, h, Some(screen), r.left, r.top, SRCCOPY | CAPTUREBLT).is_ok();
+        ReleaseDC(None, screen);
+        let out = done.then(|| Pixels { w: w as u32, h: h as u32, bgra: std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize).to_vec() });
+        free(dc, bmp, old);
+        out.filter(|p| !p.is_blank())
+    }
+}
 /// Win+Up and Win+Down, for a window that has the buttons for it.
 pub fn resize(h: isize, up: bool) {
     unsafe {
@@ -669,6 +789,26 @@ mod tests {
             assert!(icon(id(w)).is_some_and(|p| p.w > 0 && p.bgra.iter().any(|b| *b != 0)));
             DestroyWindow(w).unwrap();
             assert!(icon(id(w)).is_none(), "gone");
+        }
+    }
+    #[test]
+    fn a_window_can_be_copied_for_the_genie_and_a_minimized_one_is_not_taken() {
+        unsafe {
+            let w = CreateWindowExW(WS_EX_TOOLWINDOW, w!("STATIC"), w!("genie"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 60, 60, 320, 200, None, None, None, None).unwrap();
+            let h = id(w);
+            let seen = frame(h).expect("a frame");
+            let shot = snapshot(h);
+            let _ = ShowWindow(w, SW_MINIMIZE);
+            let after = (genie_ok(h), genie_restorable(h));
+            DestroyWindow(w).unwrap();
+            // Only a computer with a desktop can say; there the picture is the size of the frame.
+            if let Some((p, r)) = shot {
+                assert_eq!((p.w as i32, p.h as i32), (seen.right - seen.left, seen.bottom - seen.top));
+                assert_eq!((r.left, r.top), (seen.left, seen.top));
+                assert_eq!(p.bgra[3], 0, "the corner is cut off");
+                assert_eq!(p.bgra[((p.h / 2 * p.w + p.w / 2) * 4 + 3) as usize], 255);
+            }
+            assert_eq!(after, (false, true), "minimized: not to be put away again, but to be brought back");
         }
     }
     #[test]

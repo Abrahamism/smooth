@@ -192,6 +192,10 @@ impl Motion {
     pub fn popover(&self) -> Duration {
         self.time(140.0)
     }
+    /// A panel or preview opening: a short bloom with a soft landing.
+    pub fn opening(&self) -> Duration {
+        self.time(240.0)
+    }
     /// Coming over the edge of the screen. `near` is 1 at the pointer and falls to 0 far from it:
     /// what is close swings the most, so the bar looks fullest where the pointer is.
     pub fn emerge(&self, near: f32) -> Option<Spring> {
@@ -232,6 +236,10 @@ impl Motion {
         } else {
             self.time(560.0)
         }
+    }
+    /// A window sucked into its icon, or coming out of it. A deformation, not a bounce, so Calm keeps it.
+    pub fn genie(&self) -> Duration {
+        self.time(420.0)
     }
     /// Hover and press feedback drawn by the app itself.
     pub fn feedback(&self) -> Option<Spring> {
@@ -314,5 +322,12 @@ mod tests {
         assert_eq!(m.panel().unwrap().overshoot(), 0.0);
         assert_eq!(m.emerge(1.0).unwrap().overshoot(), 0.0);
         assert!(m.hop().is_zero());
+    }
+
+    #[test]
+    fn the_genie_is_a_deformation_for_everyone_but_those_who_want_no_animation() {
+        assert!(!Motion::default().genie().is_zero());
+        assert!(!Motion { style: Style::Calm, ..Default::default() }.genie().is_zero());
+        assert!(Motion { reduced: true, ..Default::default() }.genie().is_zero());
     }
 }

@@ -45,6 +45,76 @@ impl Pixels {
         }
         Pixels { w, h, bgra: out }
     }
+    /// The same picture upside down.
+    pub fn flipped(&self) -> Pixels {
+        let row = self.w as usize * 4;
+        let mut bgra = Vec::with_capacity(self.bgra.len());
+        for y in (0..self.h as usize).rev() {
+            bgra.extend_from_slice(&self.bgra[y * row..(y + 1) * row]);
+        }
+        Pixels { w: self.w, h: self.h, bgra }
+    }
+    /// Half as wide and half as tall, each pixel the mean of four.
+    pub fn halved(&self) -> Pixels {
+        let (w, h) = ((self.w / 2).max(1), (self.h / 2).max(1));
+        let (sw, sh) = (self.w as usize, self.h as usize);
+        let mut bgra = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h as usize {
+            let (y0, y1) = ((y * 2).min(sh - 1), (y * 2 + 1).min(sh - 1));
+            for x in 0..w as usize {
+                let (x0, x1) = ((x * 2).min(sw - 1), (x * 2 + 1).min(sw - 1));
+                for c in 0..4 {
+                    let sum: u32 = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].iter().map(|(x, y)| self.bgra[(y * sw + x) * 4 + c] as u32).sum();
+                    bgra.push((sum / 4) as u8);
+                }
+            }
+        }
+        Pixels { w, h, bgra }
+    }
+    /// A part of the picture; `None` if it is not inside it or empty.
+    pub fn crop(&self, x: u32, y: u32, w: u32, h: u32) -> Option<Pixels> {
+        if w == 0 || h == 0 || x.checked_add(w)? > self.w || y.checked_add(h)? > self.h {
+            return None;
+        }
+        let mut bgra = Vec::with_capacity((w * h * 4) as usize);
+        for yy in y..y + h {
+            let from = ((yy * self.w + x) * 4) as usize;
+            bgra.extend_from_slice(&self.bgra[from..from + (w * 4) as usize]);
+        }
+        Some(Pixels { w, h, bgra })
+    }
+    /// Nothing was drawn: every pixel is the same, which is what a failed capture gives.
+    pub fn is_blank(&self) -> bool {
+        match self.bgra.get(..4) {
+            Some(first) => self.bgra.as_chunks::<4>().0.iter().all(|p| p == first),
+            None => true,
+        }
+    }
+    /// Make the picture opaque and round its four corners by `r` pixels, as Windows 11 does to its windows.
+    pub fn opaque_with_round_corners(&mut self, r: u32) {
+        let (w, h) = (self.w as usize, self.h as usize);
+        for p in self.bgra.as_chunks_mut::<4>().0 {
+            p[3] = 255;
+        }
+        let r = (r as usize).min(w / 2).min(h / 2);
+        let rf = r as f32;
+        for dy in 0..r {
+            for dx in 0..r {
+                // Distance of the pixel's centre from the centre of the corner's circle.
+                let d = ((rf - dx as f32 - 0.5).powi(2) + (rf - dy as f32 - 0.5).powi(2)).sqrt();
+                let cover = (rf - d + 0.5).clamp(0.0, 1.0);
+                if cover >= 1.0 {
+                    continue;
+                }
+                for (x, y) in [(dx, dy), (w - 1 - dx, dy), (dx, h - 1 - dy), (w - 1 - dx, h - 1 - dy)] {
+                    let i = (y * w + x) * 4;
+                    for c in &mut self.bgra[i..i + 4] {
+                        *c = (*c as f32 * cover) as u8;
+                    }
+                }
+            }
+        }
+    }
     /// Three box passes: close to a Gaussian and fast.
     pub fn blur(&mut self, radius: usize) {
         let (w, h) = (self.w as usize, self.h as usize);
@@ -244,6 +314,59 @@ mod tests {
         let t = trim(p);
         assert_eq!((t.w, t.h), (16, 16));
         assert_eq!(t.bgra.as_chunks::<4>().0.iter().filter(|q| q[3] == 255).count(), 8 * 16);
+    }
+    fn gradient(w: u32, h: u32) -> Pixels {
+        let mut bgra = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let i = ((y * w + x) * 4) as usize;
+                bgra[i..i + 4].copy_from_slice(&[x as u8, y as u8, (x + y) as u8, 255]);
+            }
+        }
+        Pixels { w, h, bgra }
+    }
+    #[test]
+    fn flipping_twice_gives_the_picture_back() {
+        let p = gradient(7, 5);
+        let f = p.flipped();
+        assert_eq!(&f.bgra[..4], &p.bgra[(4 * 7 * 4)..(4 * 7 * 4 + 4)]);
+        assert_eq!(f.flipped(), p);
+    }
+    #[test]
+    fn halving_averages_and_keeps_odd_sizes() {
+        let p = Pixels { w: 2, h: 2, bgra: vec![0, 0, 0, 255, 4, 4, 4, 255, 8, 8, 8, 255, 12, 12, 12, 255] };
+        assert_eq!(p.halved().bgra, vec![6, 6, 6, 255]);
+        let odd = gradient(5, 3).halved();
+        assert_eq!((odd.w, odd.h, odd.bgra.len()), (2, 1, 8));
+        let one = Pixels { w: 1, h: 1, bgra: vec![9, 9, 9, 255] }.halved();
+        assert_eq!((one.w, one.h, one.bgra), (1, 1, vec![9, 9, 9, 255]));
+    }
+    #[test]
+    fn cropping_takes_the_right_part() {
+        let p = gradient(10, 8);
+        let c = p.crop(2, 3, 4, 2).unwrap();
+        assert_eq!((c.w, c.h), (4, 2));
+        assert_eq!(&c.bgra[..4], &[2, 3, 5, 255]);
+        assert!(p.crop(8, 0, 4, 2).is_none() && p.crop(0, 0, 0, 2).is_none() && p.crop(u32::MAX, 0, 2, 2).is_none());
+    }
+    #[test]
+    fn a_failed_capture_is_blank() {
+        assert!(Pixels { w: 2, h: 2, bgra: vec![0; 16] }.is_blank());
+        assert!(!gradient(4, 4).is_blank());
+    }
+    #[test]
+    fn corners_are_rounded_and_the_middle_is_kept() {
+        let mut p = Pixels { w: 40, h: 30, bgra: vec![200; 40 * 30 * 4] };
+        p.opaque_with_round_corners(8);
+        let a = |x: usize, y: usize| p.bgra[(y * 40 + x) * 4 + 3];
+        assert_eq!(a(0, 0), 0);
+        assert_eq!(a(39, 29), 0);
+        assert_eq!(a(20, 15), 255);
+        assert_eq!(a(20, 0), 255, "the straight edge stays");
+        assert!(a(1, 1) < 255, "inside the curve of the corner");
+        let mut zero = Pixels { w: 4, h: 4, bgra: vec![0; 64] };
+        zero.opaque_with_round_corners(100);
+        assert!(zero.bgra.as_chunks::<4>().0.iter().any(|q| q[3] == 255));
     }
     #[test]
     fn blur_keeps_brightness() {

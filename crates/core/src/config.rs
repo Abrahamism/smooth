@@ -38,10 +38,6 @@ choice!(
     Detail { Rings, Numbers, Names }
 );
 choice!(
-    /// Which news of the agents in T3 Code the pill tells: none, only when one cannot go on alone, or also when one is done.
-    Agents { Off, Needed, All }
-);
-choice!(
     /// Where an AI account is shown.
     Seat { Bar, Panel, Hidden }
 );
@@ -57,6 +53,30 @@ choice!(Clock { Auto, H24, H12 });
 choice!(Units { Celsius, Fahrenheit });
 choice!(Size { Normal, Small, Large, Larger });
 choice!(Engine { Google, DuckDuckGo, Bing, Brave });
+// Where a notification preview sits on the screen.
+choice!(PreviewPos { TopCenter, TopLeft, TopRight, BottomLeft, BottomCenter, BottomRight });
+impl PreviewPos {
+    pub fn top(self) -> bool {
+        matches!(self, PreviewPos::TopLeft | PreviewPos::TopCenter | PreviewPos::TopRight)
+    }
+    pub fn side(self) -> u8 {
+        match self {
+            PreviewPos::TopLeft | PreviewPos::BottomLeft => 0,
+            PreviewPos::TopCenter | PreviewPos::BottomCenter => 1,
+            PreviewPos::TopRight | PreviewPos::BottomRight => 2,
+        }
+    }
+    pub fn from_parts(top: bool, side: u8) -> Self {
+        match (top, side) {
+            (true, 0) => PreviewPos::TopLeft,
+            (true, 2) => PreviewPos::TopRight,
+            (true, _) => PreviewPos::TopCenter,
+            (false, 0) => PreviewPos::BottomLeft,
+            (false, 2) => PreviewPos::BottomRight,
+            (false, _) => PreviewPos::BottomCenter,
+        }
+    }
+}
 
 impl Size {
     pub fn factor(self) -> f32 {
@@ -263,10 +283,11 @@ pub struct Alerts {
     pub in_pill: bool,
     pub codes: bool,
     pub seconds: u32,
-    pub agents: Agents,
     /// Screenshots wait in the pill for a moment, to be dragged somewhere.
     pub shots: bool,
     pub muted: Vec<String>,
+    /// Where the floating preview of a new notification appears.
+    pub preview: PreviewPos,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -287,8 +308,9 @@ pub struct Feeds {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Ai {
-    /// Read what T3 Code knows.
-    pub t3: bool,
+    /// Read what OpenCode (OpenChamber) knows. Old files called this `t3`.
+    #[serde(alias = "t3")]
+    pub opencode: bool,
     /// Read what the Claude app and Claude Code tell.
     pub claude: bool,
     pub codex: bool,
@@ -376,7 +398,7 @@ impl Default for SearchCfg {
 }
 impl Default for Alerts {
     fn default() -> Self {
-        Self { do_not_disturb: false, in_pill: true, codes: true, seconds: 6, agents: Agents::Off, shots: true, muted: vec![] }
+        Self { do_not_disturb: false, in_pill: true, codes: true, seconds: 6, shots: true, muted: vec![], preview: PreviewPos::TopCenter }
     }
 }
 impl Default for Games {
@@ -392,7 +414,7 @@ impl Default for Feeds {
 
 impl Default for Ai {
     fn default() -> Self {
-        Self { t3: true, claude: true, codex: true, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: true, accounts: BTreeMap::new() }
+        Self { opencode: true, claude: true, codex: true, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: true, accounts: BTreeMap::new() }
     }
 }
 impl Ai {

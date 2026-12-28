@@ -7,6 +7,7 @@ pub mod quick;
 pub mod settings;
 pub mod start;
 pub mod switcher;
+pub mod toast;
 pub mod update;
 pub mod welcome;
 pub mod widgets;
@@ -49,7 +50,11 @@ pub mod topic {
 pub fn title(st: &State, w: &What) -> String {
     use smooth_core::i18n::tr;
     match w {
-        What::Home => tr("Home").into(),
+        What::Clock => tr("Calendar").into(),
+        What::Hub => tr("Home").into(),
+        What::Player => tr("Music").into(),
+        What::Toast => st.toast.as_ref().map_or_else(|| tr("Notifications").into(), |t| t.note.title.clone()),
+        What::ShotPreview => tr("Screenshot").into(),
         What::Start => tr("Start").into(),
         What::Code => tr("Login code").into(),
         What::Clips => tr("Clipboard").into(),
@@ -74,7 +79,7 @@ pub fn topics(w: &What) -> u32 {
     use topic::*;
     match w {
         What::Island(I::Pill) => PILL | MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | SOUND | LISTS,
-        What::Island(I::Status) => CLOCK | NET | SOUND | POWER | WEATHER | PRIVACY,
+        What::Island(I::Status) => CLOCK | NET | SOUND | POWER | WEATHER | PRIVACY | NOTES,
         What::Island(I::Tray) => TRAY | ICONS,
         What::Island(I::ShowDesktop) => 0,
         What::Island(I::Apps) | What::Widget(I::Apps) => APPS | ICONS,
@@ -85,7 +90,11 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::ScreenTime) | What::Widget(I::ScreenTime) => SCREEN | ICONS | VIEW,
         What::Island(I::Wallpaper) | What::Widget(I::Wallpaper) => WALL | ICONS,
         What::Widget(_) => VIEW,
-        What::Home => MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE,
+        What::Clock => AGENDA | CLOCK | EDIT | VIEW | UPDATE,
+        What::Hub => TIMER | NOTES | ICONS | LISTS | EDIT | VIEW | CLOCK,
+        What::Player => MEDIA | SOUND | ICONS | VIEW,
+        What::Toast => NOTES | ICONS | VIEW,
+        What::ShotPreview => NOTES | ICONS | VIEW,
         What::Start => SEARCH | ICONS | APPS | EDIT | VIEW,
         What::Code => PILL | VIEW,
         What::Clips => LISTS | ICONS | EDIT | VIEW | CLOCK,
@@ -136,14 +145,16 @@ pub fn key(st: &State, w: &What) -> Key {
         What::Island(I::Pill) => (
             match st.pill() {
                 Pill::Media => format!("m{}", st.track.as_ref().map_or("", |t| t.title.as_str())),
-                Pill::Shot => format!("s{}", st.shot.map_or(0, |s| s.id)),
-                Pill::Toast => st.toast.as_ref().map_or(String::new(), |t| format!("t{}{}", t.note.id, t.note.title)),
                 p => format!("{p:?}"),
             },
             String::new(),
         ),
         What::Island(i) => (format!("{i:?}"), String::new()),
-        What::Home => ("home".into(), format!("{:?}", st.tab)),
+        What::Hub => ("hub".into(), format!("{:?}", st.tab)),
+        What::Clock => ("clock".into(), "clock".into()),
+        What::Player => (format!("player{}", st.track.is_some()), st.track.as_ref().map_or(String::new(), |t| t.title.clone())),
+        What::Toast => ("toast".into(), st.toast.as_ref().map_or(String::new(), |t| format!("{}{}", t.note.id, t.note.title))),
+        What::ShotPreview => ("shotpreview".into(), format!("{}{}", st.shot.map_or(0, |s| s.id), st.shot.is_some_and(|s| s.away))),
         What::Clips => ("clips".into(), format!("{:?}", st.sort)),
         // The results are chrome, not a list, and the panel changes size: a page change.
         What::Start => (format!("start{}", st.draft(Field::Search).is_empty()), String::new()),
@@ -158,7 +169,11 @@ pub fn key(st: &State, w: &What) -> Key {
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
     match w {
         What::Island(i) => bar::size(st, sh, ctx, *i),
-        What::Home => home::size(st, ctx),
+        What::Clock => home::clock_size(st, ctx),
+        What::Hub => home::hub_size(st, ctx),
+        What::Player => home::player_size(st, ctx),
+        What::Toast => toast::size(st, sh),
+        What::ShotPreview => toast::shot_size(st, sh),
         What::Start => start::size(st, ctx),
         What::Code => bar::CODE_SIZE,
         What::Clips => clips::size(ctx),
@@ -188,6 +203,7 @@ fn swatch(t: &str) -> Option<smooth_core::color::Color> {
 pub fn radius(w: &What, h: f32) -> f32 {
     match w {
         What::Island(_) => (h / 2.0).min(24.0),
+        What::Toast | What::ShotPreview => 18.0,
         What::Menu(_) => 18.0,
         What::Carried(_) => 15.0,
         What::Tip(_) => 11.0,
@@ -199,7 +215,11 @@ pub fn radius(w: &What, h: f32) -> f32 {
 pub fn draw(ui: &mut Ui, w: &What) {
     match w {
         What::Island(i) => bar::draw(ui, *i),
-        What::Home => home::draw(ui),
+        What::Clock => home::draw_clock(ui),
+        What::Hub => home::draw_hub(ui),
+        What::Player => home::draw_player(ui),
+        What::Toast => toast::draw(ui),
+        What::ShotPreview => toast::draw_shot(ui),
         What::Start => start::draw(ui),
         What::Code => bar::code(ui),
         What::Clips => clips::draw(ui),
@@ -225,7 +245,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
 /// The scrolled part, if `draw` declared one. The area is as wide as the window onto it.
 pub fn body(ui: &mut Ui, w: &What) {
     match w {
-        What::Home => home::body(ui),
+        What::Hub => home::body(ui),
         What::Start => start::body(ui),
         What::Clips => clips::body(ui),
         What::Quick(q) => quick::body(ui, *q),
@@ -243,12 +263,12 @@ mod tests {
     fn only_the_list_changes_under_the_same_chrome() {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         let mut st = State::new(Default::default(), look);
-        let home = key(&st, &What::Home);
+        let home = key(&st, &What::Hub);
         st.tab = Tab::Todo;
-        let todo = key(&st, &What::Home);
+        let todo = key(&st, &What::Hub);
         assert_eq!(change(&home, &todo), Change::Content);
         st.month = true;
-        assert_eq!(change(&todo, &key(&st, &What::Home)), Change::InPlace);
+        assert_eq!(change(&todo, &key(&st, &What::Hub)), Change::InPlace);
         assert_eq!(change(&key(&st, &What::Settings(Page::General)), &key(&st, &What::Settings(Page::Look))), Change::Content);
         let clips = key(&st, &What::Clips);
         st.sort = smooth_core::stash::Sort::Pictures;

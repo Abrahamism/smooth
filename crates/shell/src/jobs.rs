@@ -1,5 +1,4 @@
 //! Work done away from the interface: files, network, pictures. Each job sends its result back.
-use smooth_core::agents::Agent;
 use smooth_core::color::Color;
 use smooth_core::date::{self, Date};
 use smooth_core::feeds::{self, Town, Weather};
@@ -61,8 +60,6 @@ pub enum Msg {
     Fetched(f32),
     /// It is in place, or what went wrong.
     Updated(Result<(), String>),
-    /// The threads of T3 Code, if they could be read.
-    Agents(Option<Vec<Agent>>),
     /// A small picture of the desktop, its colour, and blurred ones for glass, by screen.
     Wallpaper(Pixels, Option<Color>, Vec<(isize, Pixels)>),
     Wallpapers(Vec<String>),
@@ -382,28 +379,153 @@ fn age(p: &std::path::Path) -> Option<i64> {
 pub struct Found {
     /// A change to local sign-in state can mean a different account.
     pub codex_since: Option<i64>,
-    /// Accounts T3 Code knows; `None` when it is not on this PC.
-    pub t3: Option<usize>,
     /// The Claude app writes its limits down here.
     pub claude: bool,
     /// Accounts in each source of one's own.
     pub own: Vec<usize>,
 }
 
-/// Where T3 Code keeps the state of its providers, one file for each.
-fn t3_files() -> Option<Vec<PathBuf>> {
-    let dir = std::fs::read_dir(os::agents::root()?.join("caches")).ok()?;
-    let mut v: Vec<_> = dir.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "json")).collect();
-    v.sort();
-    Some(v)
+enum OcConsole {
+    Oauth { access: String, org: Option<String>, expires_ms: Option<i64> },
 }
-pub fn agents(link: &Link) {
-    let link = link.clone();
-    thread("agents", move || {
-        let rows = os::agents::root().and_then(|r| os::agents::read(&r));
-        link.send(Msg::Agents(rows.map(|r| smooth_core::agents::agents(&r))));
-    });
+
+#[derive(Default)]
+struct OcCreds {
+    console: Option<OcConsole>,
+    key: Option<String>,
 }
+fn oc_usable(key: &str) -> bool {
+    let key = key.trim();
+    !key.is_empty() && key != "opencode-oauth-dummy-key" && !key.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+}
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE").filter(|p| !p.is_empty()).map(PathBuf::from)
+}
+fn claude_live(now: i64) -> Option<Plan> {
+    let root = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|p| !p.is_empty()).map(PathBuf::from).or_else(|| home_dir().map(|h| h.join(".claude")))?;
+    if !root.is_absolute() {
+        return None;
+    }
+    let text = std::fs::read_to_string(root.join(".credentials.json")).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let oauth = v.get("claudeAiOauth")?;
+    let token = oauth.get("accessToken").and_then(|t| t.as_str()).filter(|t| !t.is_empty())?;
+    if oauth.get("expiresAt").and_then(|t| t.as_i64()).is_some_and(|ms| ms <= now * 1000) {
+        return None;
+    }
+    let auth = format!("Bearer {token}");
+    let body = os::web::get_with_headers(
+        "https://api.anthropic.com/api/oauth/usage",
+        &[("Authorization", auth.as_str()), ("anthropic-beta", "oauth-2025-04-20"), ("Accept", "application/json"), ("User-Agent", concat!("Smooth/", env!("CARGO_PKG_VERSION")))],
+    )
+    .ok()?;
+    usage::claude_api(&body, now)
+}
+fn opencode_dir() -> Option<PathBuf> {
+    match std::env::var_os("XDG_DATA_HOME").filter(|p| !p.is_empty()) {
+        Some(p) => {
+            let p = PathBuf::from(p);
+            p.is_absolute().then(|| p.join("opencode"))
+        }
+        None => Some(home_dir()?.join(".local/share/opencode")),
+    }
+}
+fn opencode_creds(dir: &std::path::Path) -> OcCreds {
+    let mut creds = OcCreds::default();
+    if let Some(db) = os::sqlite::Db::open(&dir.join("opencode.db")) {
+        let sql = c"SELECT integration_id, value FROM credential WHERE active = 1 AND integration_id IN ('opencode', 'opencode-go') ORDER BY time_updated DESC LIMIT 8";
+        for row in db.rows(sql, 0).into_iter().flatten() {
+            let [id, raw] = &row[..] else { continue };
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) else { continue };
+            let kind = v.get("type").and_then(|t| t.as_str());
+            if kind == Some("oauth") && creds.console.is_none() {
+                if let Some(access) = v.get("access").and_then(|a| a.as_str()).filter(|a| oc_usable(a)) {
+                    let org = v.pointer("/metadata/orgID").and_then(|o| o.as_str()).filter(|o| oc_usable(o)).map(str::to_owned);
+                    creds.console = Some(OcConsole::Oauth { access: access.to_owned(), org, expires_ms: v.get("expires").and_then(|e| e.as_i64()) });
+                }
+            }
+            if id == "opencode-go" && matches!(kind, Some("key" | "api")) && creds.key.is_none() {
+                if let Some(key) = v.get("key").and_then(|k| k.as_str()).filter(|k| oc_usable(k)) {
+                    creds.key = Some(key.to_owned());
+                }
+            }
+        }
+    }
+    if creds.key.is_none() {
+        if let Ok(text) = std::fs::read_to_string(dir.join("auth.json")) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                creds.key = v
+                    .get("opencode-go")
+                    .filter(|e| e.get("type").and_then(|t| t.as_str()) == Some("api"))
+                    .and_then(|e| e.get("key"))
+                    .and_then(|k| k.as_str())
+                    .filter(|k| oc_usable(k))
+                    .map(str::to_owned);
+            }
+        }
+    }
+    creds
+}
+fn opencode_live(now: i64) -> Option<Plan> {
+    let dir = opencode_dir()?;
+    let env_key = std::env::var("OPENCODE_API_KEY").ok().filter(|k| oc_usable(k));
+    let mut creds = opencode_creds(&dir);
+    if creds.key.is_none() {
+        creds.key = env_key;
+    }
+    if let Some(OcConsole::Oauth { access, org, expires_ms }) = creds.console.take() {
+        let expired = expires_ms.is_some_and(|e| {
+            let ms = if e.unsigned_abs() < 100_000_000_000 { e.saturating_mul(1000) } else { e };
+            ms <= now * 1000
+        });
+        if !expired {
+            let auth = format!("Bearer {access}");
+            let mut headers: Vec<(&str, &str)> = vec![("Authorization", auth.as_str()), ("Accept", "application/json"), ("User-Agent", concat!("Smooth/", env!("CARGO_PKG_VERSION")))];
+            if let Some(org) = org.as_deref() {
+                headers.push(("x-org-id", org));
+            }
+            if let Ok(body) = os::web::get_with_headers("https://opencode.ai/console/api/go/status", &headers) {
+                if let Some(p) = usage::opencode_console(&body, now) {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    let key = creds.key?;
+    let auth = format!("Bearer {key}");
+    let body = os::web::get_with_headers(
+        "https://opencode.ai/zen/go/v1/usage",
+        &[("Authorization", auth.as_str()), ("Accept", "application/json"), ("User-Agent", concat!("Smooth/", env!("CARGO_PKG_VERSION"))), ("x-opencode-session", "smooth-usage")],
+    )
+    .ok()?;
+    usage::opencode_usage(&body, now)
+}
+type LiveKept = (bool, bool, Instant, Vec<Plan>);
+
+/// Live reads of the services with stored credentials, kept for a few minutes.
+fn live_limits(cfg: &smooth_core::config::Ai, now: i64) -> Vec<Plan> {
+    static KEPT: Mutex<Option<LiveKept>> = Mutex::new(None);
+    let mut kept = KEPT.lock().unwrap();
+    if let Some((claude, opencode, at, plans)) = kept.as_ref() {
+        if *claude == cfg.claude && *opencode == cfg.opencode && at.elapsed() < Duration::from_secs(300) {
+            return plans.clone();
+        }
+    }
+    let mut plans = vec![];
+    if cfg.claude {
+        if let Some(p) = claude_live(now) {
+            plans.push(p);
+        }
+    }
+    if cfg.opencode {
+        if let Some(p) = opencode_live(now) {
+            plans.push(p);
+        }
+    }
+    *kept = Some((cfg.claude, cfg.opencode, Instant::now(), plans.clone()));
+    plans
+}
+
 /// Reads the limits the tools left on this computer, and whatever else the settings name.
 pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
     let (link, cfg) = (link.clone(), cfg.clone());
@@ -416,20 +538,14 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
             all.extend(std::fs::read_to_string(&f).ok().and_then(|t| usage::claude(&t, age(&f)?)));
             all.extend(app.and_then(claude_app));
         }
+        let now = os::util::now();
+        all.extend(live_limits(&cfg, now));
         let home = cfg.codex.then(codex_home).flatten();
         let codex_since = home.as_ref().and_then(|p| age(&p.join("auth.json")));
         if let Some(home) = &home {
             all.extend(codex(home.join("sessions"), codex_since));
         }
-        let files = t3_files();
-        let mut t3: Vec<Plan> = files.iter().flatten().filter_map(|f| usage::t3(&std::fs::read_to_string(f).ok()?)).collect();
-        // It reads all accounts together, so one that stayed behind was removed there.
-        let newest = t3.iter().map(|p| p.seen).max().unwrap_or(0);
-        t3.retain(|p| p.seen > newest - 86400);
-        let mut found = Found { codex_since, t3: files.map(|_| t3.len()), claude, own: vec![] };
-        if cfg.t3 {
-            all.extend(t3);
-        }
+        let mut found = Found { codex_since, claude, own: vec![] };
         for s in &cfg.sources {
             let own = match s.starts_with("https://") {
                 true => usage::own(&fetched(s), s, os::util::now()),

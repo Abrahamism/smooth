@@ -376,6 +376,35 @@ impl Glass {
         fade(&self.root, Some(0.0), 1.0, time, Duration::ZERO)?;
         zoom(&self.root, Some(0.93), 1.0, time)
     }
+    /// Open with a bloom like Muelle's island: it grows from the point with a squash, slides into
+    /// place and fades in.
+    pub fn bloom_in(&self, from: (f32, f32), time: Duration, lift: f32, bounce: bool) -> Result<()> {
+        self.show()?;
+        if time.is_zero() {
+            return Ok(());
+        }
+        let c = self.root.Compositor()?;
+        self.root.SetCenterPoint(Vector3 { X: from.0, Y: from.1, Z: 0.0 })?;
+        let soft = c.CreateCubicBezierEasingFunction(Vector2 { X: 0.16, Y: 1.0 }, Vector2 { X: 0.3, Y: 1.0 })?;
+        let spring = c.CreateCubicBezierEasingFunction(Vector2 { X: 0.18, Y: 0.95 }, Vector2 { X: 0.28, Y: if bounce { 1.04 } else { 1.0 } })?;
+        let grow = |name: &HSTRING, start: f32| -> Result<()> {
+            let a = c.CreateScalarKeyFrameAnimation()?;
+            a.InsertKeyFrame(0.0, start)?;
+            a.InsertKeyFrameWithEasingFunction(1.0, 1.0, &spring)?;
+            a.SetDuration(span(time))?;
+            self.root.StartAnimation(name, &a)
+        };
+        grow(h!("Scale.X"), 0.84)?;
+        grow(h!("Scale.Y"), 0.68)?;
+        if lift != 0.0 {
+            let a = c.CreateScalarKeyFrameAnimation()?;
+            a.InsertKeyFrame(0.0, lift)?;
+            a.InsertKeyFrameWithEasingFunction(1.0, 0.0, &soft)?;
+            a.SetDuration(span(time))?;
+            self.root.StartAnimation(h!("Offset.Y"), &a)?;
+        }
+        fade(&self.root, Some(0.0), 1.0, time.mul_f32(0.58), Duration::ZERO)
+    }
     pub fn pop_out(&self, time: Duration) -> Result<()> {
         if time.is_zero() || !self.visible() {
             return self.hide();

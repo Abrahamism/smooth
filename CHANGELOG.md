@@ -3,6 +3,21 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.1
+
+Fork release with the changes of this fork on top of 0.6.0.
+
+### New
+
+- The home panel is split into three: date and time, notifications, and the music player. The bell next to the date opens
+  notifications, and the music panel opens from the pill.
+- The pill is compact while nothing plays, and the music panel has a volume slider for the app that is playing.
+- Floating previews for notifications and screenshots, with a configurable position under Settings → Notifications.
+- Genie minimize and restore for app windows, and a bloom or genie animation for panels and notification cards.
+- Live AI plan limits read from Claude and OpenCode / OpenChamber with their local credentials; Codex is still read from
+  its local sessions. The OpenCode switch appears as OpenCode under Settings → AI limits.
+- Island layout adjusted to AI, pill, apps and status, and translations for the new options in all 15 languages.
+
 ## 0.6.0
 
 ### New

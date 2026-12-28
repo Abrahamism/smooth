@@ -1,6 +1,7 @@
 //! One screen: its two windows, the islands and whatever is open above them.
 use crate::clips::Flight;
 use crate::layout;
+use crate::panelflight::{self, Target as GenieTarget};
 use crate::state::*;
 use crate::surface::{px, Cx, Place, Surface};
 use crate::ui::{Ctx, Spot};
@@ -10,6 +11,7 @@ use smooth_compose::parts::{Frame, Lens};
 use smooth_compose::play::{Away, Carrier, Held, Touch};
 use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Thumbs};
 use smooth_core::config::{Edge, Island};
+use smooth_core::genie::Edges;
 use smooth_core::{rect, Rect};
 use smooth_motion::Motion;
 use smooth_platform::taskbar::Strip;
@@ -56,13 +58,78 @@ pub fn grows_from(st: &State, w: &What) -> Option<Island> {
 /// The island that normally expands, even when the panel is set to float.
 pub fn panel_owner(w: &What) -> Option<Island> {
     match w {
-        What::Home | What::Start | What::Code | What::Clips | What::Shot | What::Update => Some(Island::Pill),
-        What::Quick(_) => Some(Island::Status),
+        What::Player | What::Start | What::Code | What::Clips | What::Shot | What::Update => Some(Island::Pill),
+        What::Quick(_) | What::Clock | What::Hub => Some(Island::Status),
         _ => None,
     }
 }
 pub fn in_the_middle(w: &What) -> bool {
     matches!(w, What::Settings(_) | What::Welcome(_) | What::Switcher)
+}
+
+/// Where a card that has no icon comes from: a small mouth at the middle of its bottom edge.
+fn card_mouth(r: Rect) -> Rect {
+    rect(r.cx() - 28.0, r.bottom() - 10.0, 56.0, 10.0)
+}
+
+/// A picture of a panel and its geometry, ready to fly out of `mouth` or back into it.
+fn panel_edges(r: Rect, scale: f32, mouth: Rect, monitor: &Monitor) -> (Edges, Edges, bool) {
+    let q = px(r, scale);
+    let window = Edges { left: q.x, top: q.y, right: q.right(), bottom: q.bottom() };
+    let slot = crate::genie::slot_edges(mouth, scale, (monitor.w, monitor.h));
+    // The funnel always runs downwards: when the icon sits above the panel, the frame is turned upside down.
+    let flip = (slot.top + slot.bottom) / 2.0 < (window.top + window.bottom) / 2.0;
+    (window, slot, flip)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open_flight(
+    gfx: &Rc<Gfx>,
+    panels: &ContainerVisual,
+    ctx: Ctx,
+    monitor: &Monitor,
+    scale: f32,
+    st: &State,
+    motion: Motion,
+    what: &What,
+    r: Rect,
+    mouth: Rect,
+    target: GenieTarget,
+) -> Option<panelflight::Flight> {
+    let time = motion.genie();
+    // Live pictures of windows belong to the compositor itself and would stay floating while the panel is hidden.
+    if time.is_zero() || matches!(what, What::Windows(_)) {
+        return None;
+    }
+    let (window, slot, flip) = panel_edges(r, scale, mouth, monitor);
+    let pixels = crate::render::snapshot(gfx, st, ctx, what, scale, 0.0)?;
+    // `reverse`: out of the icon, the same way a restored window comes out.
+    panelflight::Flight::start(gfx, panels, pixels, window, slot, flip, (monitor.w as f32, monitor.h as f32), true, time, true, what.clone(), target)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn close_flight(
+    gfx: &Rc<Gfx>,
+    panels: &ContainerVisual,
+    ctx: Ctx,
+    monitor: &Monitor,
+    scale: f32,
+    st: &State,
+    motion: Motion,
+    what: &What,
+    r: Rect,
+    scroll: f32,
+    mouth: Rect,
+    target: GenieTarget,
+) -> Option<panelflight::Flight> {
+    let time = motion.genie();
+    if time.is_zero() {
+        return None;
+    }
+    let (window, slot, flip) = panel_edges(r, scale, mouth, monitor);
+    let pixels = crate::render::snapshot(gfx, st, ctx, what, scale, scroll)?;
+    // Into the icon, the way a window goes into it when minimized.
+    panelflight::Flight::start(gfx, panels, pixels, window, slot, flip, (monitor.w as f32, monitor.h as f32), false, time, false, what.clone(), target)
 }
 
 /// How much of the bar a screen shows.
@@ -123,6 +190,7 @@ pub struct Shown {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Slot {
     Menu,
+    Toast,
     Sheet,
     Pop,
     Bar(Island),
@@ -156,6 +224,8 @@ pub struct Overlay {
     sheet: Option<Surface>,
     menu: Option<Surface>,
     tip: Option<Surface>,
+    /// The floating preview of a new notification.
+    toast: Option<Surface>,
     /// The picture under the pointer, and the outline and the shade of the place the window goes to.
     cargo: Option<Surface>,
     target: Option<[Frame; 2]>,
@@ -175,6 +245,11 @@ pub struct Overlay {
     /// Something is full screen here, and the edge belongs to it.
     kept_off: bool,
     hide_at: Option<Instant>,
+    /// The genie of our own panels, coming out of their icon or going back into it.
+    flights: Vec<panelflight::Flight>,
+    /// Where the open popover and notification card come from, to put them back there when they close.
+    pop_mouth: Option<Rect>,
+    toast_mouth: Option<Rect>,
 }
 
 impl Overlay {
@@ -224,6 +299,7 @@ impl Overlay {
             sheet: None,
             menu: None,
             tip: None,
+            toast: None,
             cargo: None,
             target: None,
             leaving: vec![],
@@ -236,6 +312,9 @@ impl Overlay {
             unseen: false,
             kept_off: false,
             hide_at: None,
+            flights: vec![],
+            pop_mouth: None,
+            toast_mouth: None,
         };
         win::visible(show, true);
         win::visible(input, true);
@@ -273,7 +352,7 @@ impl Overlay {
         };
         self.style = GlassStyle::new(&self.gfx, backdrop, self.scale, Self::shadow(st))?;
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
-        for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
+        for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.toast, &mut self.cargo].into_iter().flatten()) {
             s.redo(&cx, &self.style)?;
         }
         self.target = None;
@@ -412,14 +491,21 @@ impl Overlay {
             match &p.what {
                 w if in_the_middle(w) => layout::middle(cx.ctx, s),
                 What::Menu(_) => layout::at(st, cx.ctx, p.from.x, p.from.y, s),
+                // The screenshot preview opens where notification previews do.
+                What::Shot => layout::toast(st, cx.ctx, s),
                 // Magnified apps reach above the bar.
                 What::Tip(_) => layout::above(st, cx.ctx, p.from, s, if apps.is_some_and(|a| a.contains(p.from.cx(), p.from.cy())) { 19.0 } else { 9.0 }),
                 w if st.cfg.bar.floating_panels && panel_owner(w).is_some() => layout::popover(st, cx.ctx, p.from, s),
                 _ => layout::above(st, cx.ctx, p.from, s, 10.0),
             }
         };
-        let slots = [(&mut self.pop, floating(&panel, false), edge), (&mut self.sheet, floating(&panel, true), (0.5, 0.5)), (&mut self.menu, menu, (0.0, 0.0)), (&mut self.tip, tip, edge)];
-        for (slot, want, anchor) in slots {
+        let slots = [
+            (&mut self.pop, floating(&panel, false), edge, Some(GenieTarget::Pop)),
+            (&mut self.sheet, floating(&panel, true), (0.5, 0.5), None),
+            (&mut self.menu, menu, (0.0, 0.0), None),
+            (&mut self.tip, tip, edge, None),
+        ];
+        for (slot, want, anchor, genie_target) in slots {
             match (slot.as_mut(), want) {
                 (Some(s), Some(p)) => {
                     let r = rect_of(&p);
@@ -427,34 +513,191 @@ impl Overlay {
                     // From one app to the next the pointer is waiting for the pictures.
                     let quick = s.what == p.what || matches!((&s.what, &p.what), (What::Windows(_), What::Windows(_)));
                     s.update(&cx, &p.what, r, dirty, if jump { None } else { motion.follow().filter(|_| quick).or(motion.panel()) })?;
+                    // The same popover changed panels: it now belongs to the icon that opened the new one.
+                    if let Some(target) = genie_target {
+                        match target {
+                            GenieTarget::Pop => {
+                                let mouth = if p.from.w > 0.0 && p.from.h > 0.0 { p.from } else { card_mouth(r) };
+                                self.pop_mouth = Some(mouth);
+                            }
+                            GenieTarget::Toast => self.toast_mouth = Some(card_mouth(r)),
+                        }
+                    }
                 }
                 (None, Some(p)) => {
                     let r = rect_of(&p);
-                    let s = Surface::new(&cx, &self.style, size, &p.what, r, anchor)?;
+                    let shot = matches!(p.what, What::Shot);
+                    let tail = if shot { (0.5, 0.5) } else { anchor };
+                    let s = Surface::new(&cx, &self.style, size, &p.what, r, tail)?;
                     self.panels.Children()?.InsertAtTop(&s.glass.root)?;
+                    // A popover comes out of its button like a window out of its icon; a panel in the middle keeps blooming.
+                    let flown = genie_target.and_then(|target| {
+                        let mouth = if target == GenieTarget::Pop && p.from.w > 0.0 && p.from.h > 0.0 { p.from } else { card_mouth(r) };
+                        let f = open_flight(&self.gfx, &self.panels, self.ctx, &self.m, self.scale, st, motion, &p.what, r, mouth, target)?;
+                        self.flights.retain(|old| old.target != target);
+                        self.flights.push(f);
+                        if target == GenieTarget::Pop {
+                            self.pop_mouth = Some(mouth);
+                        }
+                        Some(())
+                    });
+                    if flown.is_some() {
+                        *slot = Some(s);
+                        continue;
+                    }
                     let at = match &p.what {
                         What::Menu(_) => (p.from.x, p.from.y),
+                        What::Shot => (r.cx(), r.cy()),
                         _ if anchor == (0.5, 0.5) => (r.cx(), r.cy()),
-                        _ => (p.from.cx(), if bottom { r.bottom() } else { r.y }),
+                        // The bloom is born at the icon that opened it, not at the panel's own
+                        // edge (which sits in the gap above the bar and reads as coming from behind).
+                        What::Tip(_) => (r.cx(), if bottom { r.bottom() } else { r.y }),
+                        _ if p.from.w > 0.0 && p.from.h > 0.0 => (p.from.cx(), p.from.cy()),
+                        _ => (r.cx(), if bottom { r.bottom() } else { r.y }),
                     };
-                    let time = if p.what == What::Switcher { motion.popover().mul_f32(0.6) } else { motion.popover() };
-                    s.glass.pop_in((at.0 * self.scale, at.1 * self.scale), time)?;
+                    let time = if p.what == What::Switcher { motion.popover().mul_f32(0.6) } else { motion.opening() };
+                    if matches!(p.what, What::Tip(_)) {
+                        s.glass.pop_in((at.0 * self.scale, at.1 * self.scale), time)?;
+                    } else {
+                        let lift = if matches!(p.what, What::Switcher | What::Menu(_)) || anchor == (0.5, 0.5) {
+                            0.0
+                        } else if shot {
+                            let top =
+                                matches!(st.cfg.alerts.preview, smooth_core::config::PreviewPos::TopLeft | smooth_core::config::PreviewPos::TopCenter | smooth_core::config::PreviewPos::TopRight);
+                            (if top { -10.0 } else { 10.0 }) * self.scale
+                        } else {
+                            (if bottom { 10.0 } else { -10.0 }) * self.scale
+                        };
+                        let bounce = motion.style != smooth_motion::Style::Calm;
+                        s.glass.bloom_in((at.0 * self.scale, at.1 * self.scale), time, lift, bounce)?;
+                    }
                     *slot = Some(s);
                 }
                 (Some(_), None) => {
                     let s = slot.take().unwrap();
-                    s.glass.pop_out(motion.popover().mul_f32(0.8))?;
-                    self.leaving.push((s, None));
+                    let mut closed = false;
+                    if let Some(target) = genie_target {
+                        self.flights.retain(|f| f.target != target);
+                        let mouth = if target == GenieTarget::Pop { self.pop_mouth.take() } else { None };
+                        if let Some(mouth) = mouth {
+                            if let Some(f) = close_flight(&self.gfx, &self.panels, self.ctx, &self.m, self.scale, st, motion, &s.what, s.rect, s.scroll(), mouth, target) {
+                                let _ = self.panels.Children().and_then(|c| c.Remove(&s.glass.root));
+                                self.flights.push(f);
+                                closed = true;
+                            }
+                        }
+                    }
+                    if !closed {
+                        if !s.glass.visible() {
+                            let _ = s.glass.show();
+                        }
+                        s.glass.pop_out(motion.popover().mul_f32(0.8))?;
+                        self.leaving.push((s, None));
+                    }
                 }
                 (None, None) => {}
             }
         }
+        let shot_open = shown.panel.as_ref().is_some_and(|p| p.monitor == self.m.id && p.what == What::Shot);
+        self.sync_toast(st, motion, dirty, shot_open)?;
+        self.reconcile_flights();
         self.haul(st, motion, shown.cargo.as_ref(), dirty)?;
         if self.cargo.is_none() {
             self.pictures(motion);
         }
         self.mask(st);
         Ok(())
+    }
+
+    /// Show, move or close the floating preview of a notification or a screenshot.
+    fn sync_toast(&mut self, st: &State, motion: Motion, dirty: u32, shot_open: bool) -> Result<()> {
+        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
+        let now = Instant::now();
+        let shot = st.shot.filter(|s| s.until > now && !shot_open);
+        let toast = !st.shot.is_some_and(|s| s.until > now) && st.toast.as_ref().is_some_and(|t| t.until > now);
+        let what = if shot.is_some() {
+            Some(What::ShotPreview)
+        } else if toast {
+            Some(What::Toast)
+        } else {
+            None
+        };
+        let active = self.m.id == st.main && self.side != Side::Gone && what.is_some();
+        if active {
+            let what = what.unwrap();
+            let size = views::size(st, &self.gfx.shared, self.ctx, &what);
+            let r = layout::toast(st, self.ctx, size);
+            match &mut self.toast {
+                Some(t) => {
+                    t.update(&cx, &what, r, dirty, motion.panel())?;
+                    self.toast_mouth = Some(card_mouth(r));
+                }
+                None => {
+                    let t = Surface::new(&cx, &self.style, (self.m.w as f32, self.m.h as f32), &what, r, (0.5, 0.5))?;
+                    self.panels.Children()?.InsertAtTop(&t.glass.root)?;
+                    let mouth = card_mouth(r);
+                    let flown = open_flight(&self.gfx, &self.panels, self.ctx, &self.m, self.scale, st, motion, &what, r, mouth, GenieTarget::Toast).map(|f| {
+                        self.flights.retain(|old| old.target != GenieTarget::Toast);
+                        self.flights.push(f);
+                        self.toast_mouth = Some(mouth);
+                    });
+                    if flown.is_none() {
+                        let top = matches!(st.cfg.alerts.preview, smooth_core::config::PreviewPos::TopLeft | smooth_core::config::PreviewPos::TopCenter | smooth_core::config::PreviewPos::TopRight);
+                        let lift = if top { -10.0 } else { 10.0 } * self.scale;
+                        let bounce = motion.style != smooth_motion::Style::Calm;
+                        t.glass.bloom_in((r.cx() * self.scale, r.cy() * self.scale), motion.opening(), lift, bounce)?;
+                    }
+                    self.toast = Some(t);
+                }
+            }
+        } else if let Some(t) = self.toast.take() {
+            self.flights.retain(|f| f.target != GenieTarget::Toast);
+            let mut closed = false;
+            if let Some(mouth) = self.toast_mouth.take() {
+                if let Some(f) = close_flight(&self.gfx, &self.panels, self.ctx, &self.m, self.scale, st, motion, &t.what, t.rect, t.scroll(), mouth, GenieTarget::Toast) {
+                    let _ = self.panels.Children().and_then(|c| c.Remove(&t.glass.root));
+                    self.flights.push(f);
+                    closed = true;
+                }
+            }
+            if !closed {
+                if !t.glass.visible() {
+                    let _ = t.glass.show();
+                }
+                t.glass.pop_out(motion.popover().mul_f32(0.8))?;
+                self.leaving.push((t, None));
+            }
+        }
+        Ok(())
+    }
+
+    /// An opening flight that no longer matches its panel (it was swapped or closed) is dropped and the real
+    /// glass is shown at once.
+    fn reconcile_flights(&mut self) {
+        let mut show: Vec<GenieTarget> = vec![];
+        let (pop, toast) = (self.pop.as_ref(), self.toast.as_ref());
+        self.flights.retain(|f| {
+            if !f.opening {
+                return true;
+            }
+            let live = match f.target {
+                GenieTarget::Pop => pop.is_some_and(|s| s.what == f.what),
+                GenieTarget::Toast => toast.is_some_and(|s| s.what == f.what),
+            };
+            if !live {
+                show.push(f.target);
+            }
+            live
+        });
+        for target in show {
+            let s = match target {
+                GenieTarget::Pop => self.pop.as_ref(),
+                GenieTarget::Toast => self.toast.as_ref(),
+            };
+            if let Some(s) = s {
+                let _ = s.glass.show();
+            }
+        }
     }
 
     /// The picture of a carried window, if any of it is on this screen.
@@ -602,7 +845,7 @@ impl Overlay {
             let r = px(r, k);
             v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, 0));
         }
-        for s in self.bar.iter().filter(|b| self.side.shows(b.0)).map(|b| &b.1).chain([&self.pop, &self.sheet, &self.menu].into_iter().flatten()) {
+        for s in self.bar.iter().filter(|b| self.side.shows(b.0)).map(|b| &b.1).chain([&self.pop, &self.sheet, &self.menu, &self.toast].into_iter().flatten()) {
             let r = px(s.rect, k);
             v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, (views::radius(&s.what, s.rect.h) * k) as i32));
         }
@@ -637,7 +880,7 @@ impl Overlay {
                 out.push(Slot::Bar(*i));
             }
         }
-        for (slot, s) in [(Slot::Pop, &mut self.pop), (Slot::Sheet, &mut self.sheet), (Slot::Menu, &mut self.menu)] {
+        for (slot, s) in [(Slot::Pop, &mut self.pop), (Slot::Sheet, &mut self.sheet), (Slot::Menu, &mut self.menu), (Slot::Toast, &mut self.toast)] {
             if let Some(s) = s {
                 if std::mem::take(&mut s.swapped) {
                     out.push(slot);
@@ -654,6 +897,7 @@ impl Overlay {
             Slot::Menu => self.menu.as_ref(),
             Slot::Sheet => self.sheet.as_ref(),
             Slot::Pop => self.pop.as_ref(),
+            Slot::Toast => self.toast.as_ref(),
             Slot::Bar(i) => self.bar.iter().find(|b| b.0 == i).map(|b| &b.1),
         }
     }
@@ -664,13 +908,14 @@ impl Overlay {
             Slot::Menu => self.menu.as_mut(),
             Slot::Sheet => self.sheet.as_mut(),
             Slot::Pop => self.pop.as_mut(),
+            Slot::Toast => self.toast.as_mut(),
             Slot::Bar(i) => self.bar.iter_mut().find(|b| b.0 == i).map(|b| &mut b.1),
         }?;
         Some(f(&cx, surface))
     }
     /// What is at a point, from the top layer down.
     pub fn hit(&self, st: &State, x: f32, y: f32) -> Option<(Slot, Option<Place>)> {
-        let mut slots = vec![Slot::Menu, Slot::Sheet, Slot::Pop];
+        let mut slots = vec![Slot::Menu, Slot::Toast, Slot::Sheet, Slot::Pop];
         // An open panel covers its neighbours.
         let (open, rest): (Vec<_>, Vec<_>) = self.bar.iter().filter(|b| self.side.shows(b.0)).partition(|b| !matches!(b.1.what, What::Island(_)));
         slots.extend(open.into_iter().chain(rest).map(|b| Slot::Bar(b.0)));
@@ -845,20 +1090,24 @@ impl Overlay {
     /// The picture of a screenshot flies from the pointer into the pill. Says when it is there; `None`
     /// if it cannot go.
     pub fn fly(&mut self, st: &State, motion: Motion, f: &Flight) -> Option<Duration> {
-        if st.pill() != Pill::Shot {
+        if st.shot.is_none() || self.m.id != st.main || self.side == Side::Gone {
             return None;
         }
-        let (b, at) = (&f.picture, f.at);
         let time = motion.flight();
+        if time.is_zero() {
+            return Some(Duration::ZERO);
+        }
+        let (b, at) = (&f.picture, f.at);
         let k = self.scale;
-        let pill = self.surface(Slot::Bar(Island::Pill)).filter(|s| !time.is_zero() && self.side.shows(Island::Pill) && matches!(s.what, What::Island(_)))?.rect;
-        let to = px(views::bar::shot_place(st)?.offset(pill.x, pill.y), k);
+        let card_size = views::size(st, &self.gfx.shared, self.ctx, &What::ShotPreview);
+        let card = layout::toast(st, self.ctx, card_size);
+        let to = px(views::toast::shot_place(st)?.offset(card.x, card.y), k);
         // As large as the pointer can hold, and all of it on the screen.
         let w = (f.width * k).min(self.m.w as f32 / 3.0);
         let h = w * to.h / to.w;
         let on = |at: i32, size: f32, all: i32| (at as f32 - size / 2.0).clamp(12.0 * k, (all as f32 - size - 12.0 * k).max(12.0 * k));
         let from = rect(on(at.0 - self.m.x, w, self.m.w), on(at.1 - self.m.y, h, self.m.h), w, h);
-        let v = smooth_compose::play::fly(&self.gfx, b, k, from, to, views::bar::SHOT_ROUND * k, f.fresh, time).ok()?;
+        let v = smooth_compose::play::fly(&self.gfx, b, k, from, to, views::toast::SHOT_ROUND * k, f.fresh, time).ok()?;
         self.panels.Children().and_then(|c| c.InsertAtTop(&v)).ok()?;
         self.shot_flight = Some(v);
         Some(time)
@@ -882,7 +1131,7 @@ impl Overlay {
                 next = Some(next.map_or(t, |n| n.min(t)));
             }
         };
-        for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
+        for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.toast, &mut self.cargo].into_iter().flatten()) {
             soon(s.tick(now));
         }
         self.leaving.retain_mut(|(s, c)| {
@@ -898,6 +1147,27 @@ impl Overlay {
             }
             keep
         });
+        let mut opened: Vec<(GenieTarget, What)> = vec![];
+        self.flights.retain(|f| {
+            if f.done(now) {
+                if f.opening {
+                    opened.push((f.target, f.what.clone()));
+                }
+                false
+            } else {
+                soon(Some(f.end()));
+                true
+            }
+        });
+        for (target, what) in opened {
+            let s = match target {
+                GenieTarget::Pop => self.pop.as_ref(),
+                GenieTarget::Toast => self.toast.as_ref(),
+            };
+            if let Some(s) = s.filter(|s| s.what == what) {
+                let _ = s.glass.show();
+            }
+        }
         if self.thumbs_at.is_some_and(|t| now >= t) {
             self.thumbs_at = None;
             self.thumbs_for.clear();
@@ -991,10 +1261,12 @@ mod tests {
         let mut st = State::new(Default::default(), look);
         for floating in [false, true, false] {
             st.cfg.bar.floating_panels = floating;
-            for what in [What::Start, What::Home, What::Clips, What::Code, What::Shot, What::Update] {
+            for what in [What::Start, What::Player, What::Clips, What::Code, What::Shot, What::Update] {
                 assert_eq!(grows_from(&st, &what), (!floating).then_some(Island::Pill));
             }
-            assert_eq!(grows_from(&st, &What::Quick(Quick::Main)), (!floating).then_some(Island::Status));
+            for what in [What::Quick(Quick::Main), What::Clock, What::Hub] {
+                assert_eq!(grows_from(&st, &what), (!floating).then_some(Island::Status));
+            }
             assert_eq!(grows_from(&st, &What::Widget(Island::Github)), None);
         }
     }

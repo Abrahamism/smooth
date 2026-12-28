@@ -3,7 +3,7 @@ use crate::state::State;
 use crate::ui::Ctx;
 use crate::views::bar;
 use smooth_compose::painter::Shared;
-use smooth_core::config::{Edge, Island};
+use smooth_core::config::{Edge, Island, PreviewPos};
 use smooth_core::layout::{fit_apps, grow, row, Item, Placed};
 use smooth_core::{rect, Rect};
 use std::cmp::Ordering;
@@ -106,6 +106,33 @@ pub fn at(st: &State, ctx: Ctx, x: f32, y: f32, s: (f32, f32)) -> Rect {
 pub fn middle(ctx: Ctx, s: (f32, f32)) -> Rect {
     rect(((ctx.w - s.0) / 2.0).round(), ((ctx.h - s.1) / 2.0 - 12.0).max(MARGIN).round(), s.0, s.1)
 }
+/// Where a floating notification preview sits, as the settings say.
+pub fn toast(st: &State, ctx: Ctx, s: (f32, f32)) -> Rect {
+    const GAP: f32 = 14.0;
+    let w = s.0.min((ctx.w - 2.0 * GAP).max(1.0));
+    let (top, left, center) = match st.cfg.alerts.preview {
+        PreviewPos::TopLeft => (true, true, false),
+        PreviewPos::TopCenter => (true, false, true),
+        PreviewPos::TopRight => (true, false, false),
+        PreviewPos::BottomLeft => (false, true, false),
+        PreviewPos::BottomCenter => (false, false, true),
+        PreviewPos::BottomRight => (false, false, false),
+    };
+    let x = if center {
+        ((ctx.w - w) / 2.0).round()
+    } else if left {
+        GAP
+    } else {
+        ctx.w - GAP - w
+    };
+    let edge = match st.cfg.bar.edge {
+        Edge::Top if top => bar::PILL_H,
+        Edge::Bottom if !top => bar::PILL_H,
+        _ => 0.0,
+    };
+    let y = if top { GAP + edge } else { ctx.h - GAP - edge - s.1 };
+    rect(x, y, w, s.1)
+}
 
 #[cfg(test)]
 mod tests {
@@ -195,7 +222,7 @@ mod tests {
             let r = popover(&st, ctx, button, size);
             assert_eq!((r.w, r.h), size);
             assert_eq!(r.cx(), button.cx());
-            assert_eq!(r.bottom(), ctx.h - MARGIN - bar::PILL_H - 10.0);
+            assert_eq!(r.bottom(), ctx.h - MARGIN - bar::pill_height(&st) - 10.0);
         }
     }
     #[test]

@@ -869,6 +869,10 @@ impl Surface {
         std::mem::replace(&mut self.page, next).remove(&self.glass);
         Ok(())
     }
+    /// How far down its body has been scrolled, in units of the interface.
+    pub fn scroll(&self) -> f32 {
+        self.page.body.as_ref().map_or(0.0, |b| b.scroll)
+    }
     /// A point of the overlay as a point of the page, if it is on this glass.
     pub fn local(&self, x: f32, y: f32) -> Option<(f32, f32)> {
         self.rect.contains(x, y).then_some((x - self.rect.x, y - self.rect.y))

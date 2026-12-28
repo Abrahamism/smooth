@@ -198,6 +198,107 @@ pub fn claude_app(json: &str, now: i64) -> Option<Plan> {
     (!windows.is_empty()).then(|| Plan { id: "claude".into(), name: "Claude".into(), maker: "Claude".into(), windows, seen, spare: 0 })
 }
 
+/// The live answer from Claude's usage endpoint. It may carry the plan limits, the extra spend, or both.
+pub fn claude_api(json: &str, seen: i64) -> Option<Plan> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let mut windows = vec![];
+    if let Some(limits) = v.get("limits").and_then(Value::as_array) {
+        for limit in limits {
+            let Some(kind) = limit.get("kind").and_then(Value::as_str) else { continue };
+            let length = match kind {
+                "session" => 5 * 3600,
+                "weekly_all" | "weekly_scoped" => 7 * DAY,
+                _ => continue,
+            };
+            let Some(used) = num(limit, &["percent"]) else { continue };
+            let label = if kind == "weekly_scoped" {
+                let Some(name) = limit.pointer("/scope/model/display_name").and_then(Value::as_str).filter(|n| !n.is_empty()) else { continue };
+                name.to_string()
+            } else {
+                String::new()
+            };
+            windows.push(Window { label, used: used.clamp(0.0, 100.0) as f32, resets_at: limit.get("resets_at").and_then(moment).unwrap_or(0), length });
+        }
+    }
+    if windows.is_empty() {
+        for (key, length) in [("five_hour", 5 * 3600), ("seven_day", 7 * DAY)] {
+            let Some(entry) = v.get(key).filter(|e| e.is_object()) else { continue };
+            let Some(used) = num(entry, &["utilization"]) else { continue };
+            windows.push(Window { label: String::new(), used: used.clamp(0.0, 100.0) as f32, resets_at: entry.get("resets_at").and_then(moment).unwrap_or(0), length });
+        }
+    }
+    if let Some(spend) = v.get("spend").filter(|s| s.get("enabled").and_then(Value::as_bool) == Some(true)) {
+        if let Some(used) = num(spend, &["percent"]) {
+            windows.push(Window { label: spend_label(spend).unwrap_or_default(), used: used.clamp(0.0, 100.0) as f32, resets_at: 0, length: 30 * DAY });
+        }
+    }
+    (!windows.is_empty()).then(|| Plan { id: "claude".into(), name: "Claude".into(), maker: "Claude".into(), windows, seen, spare: 0 })
+}
+fn spend_label(spend: &Value) -> Option<String> {
+    let money = |v: &Value| {
+        let minor = v.get("amount_minor")?.as_f64()?;
+        let exponent = v.get("exponent").and_then(Value::as_f64).unwrap_or(2.0);
+        Some(minor / 10f64.powi(exponent as i32))
+    };
+    let used = spend.get("used")?;
+    let amount = money(used)?;
+    let prefix = match used.get("currency").and_then(Value::as_str) {
+        Some("USD") | None => "$".to_owned(),
+        Some(other) => format!("{other} "),
+    };
+    let used_text = format!("{prefix}{amount:.2}");
+    Some(match spend.get("limit").and_then(money) {
+        Some(limit) => format!("{used_text} / {prefix}{limit:.2}"),
+        None => used_text,
+    })
+}
+
+/// The console's answer for an OpenCode Go subscription: five hours, week and month meters.
+pub fn opencode_console(json: &str, seen: i64) -> Option<Plan> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    if !matches!(v.get("product").and_then(Value::as_str), Some("go" | "go-plus" | "go-teams")) {
+        return None;
+    }
+    let meters = v.get("access").filter(|a| !a.is_null())?.get("meters")?;
+    let mut windows = vec![];
+    for (name, length) in [("fiveHour", 5 * 3600), ("week", 7 * DAY), ("month", 30 * DAY)] {
+        let Some(lane) = meters.get(name) else { continue };
+        let (Some(limit), Some(used)) = (num(lane, &["limitMicroCents"]), num(lane, &["usedMicroCents"])) else { continue };
+        if !(limit.is_finite() && used.is_finite() && limit > 0.0) {
+            continue;
+        }
+        windows.push(Window { label: String::new(), used: ((used / limit) * 100.0).clamp(0.0, 100.0).round() as f32, resets_at: lane.get("resetsAt").and_then(moment).unwrap_or(0), length });
+    }
+    (!windows.is_empty()).then(|| Plan { id: "opencode".into(), name: "OpenCode".into(), maker: "OpenCode".into(), windows, seen, spare: 0 })
+}
+
+/// The answer for an OpenCode Go API key: rolling, weekly and monthly usage.
+pub fn opencode_usage(json: &str, seen: i64) -> Option<Plan> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let usage = v.get("usage")?;
+    let mut windows = vec![];
+    for (name, length) in [("rolling", 5 * 3600), ("weekly", 7 * DAY), ("monthly", 30 * DAY)] {
+        let Some(lane) = usage.get(name) else { continue };
+        let used = num(lane, &["percent"]).or_else(|| {
+            let used = num(lane, &["used"])?;
+            let limit = num(lane, &["limit"])?;
+            (limit > 0.0).then(|| (used * 100.0 / limit).clamp(0.0, 100.0))
+        });
+        let Some(used) = used else { continue };
+        let resets_at = lane
+            .get("resetsAt")
+            .or_else(|| lane.get("resets_at"))
+            .and_then(moment)
+            .or_else(|| {
+                let left = num(lane, &["resetInSec", "reset_in_sec"])?.max(0.0) as i64;
+                (left > 0).then_some(seen + left)
+            })
+            .unwrap_or(0);
+        windows.push(Window { label: String::new(), used: used.clamp(0.0, 100.0) as f32, resets_at, length });
+    }
+    (!windows.is_empty()).then(|| Plan { id: "opencode".into(), name: "OpenCode".into(), maker: "OpenCode".into(), windows, seen, spare: 0 })
+}
+
 /// The last limits recorded in a Codex session file (one JSON object per line).
 pub fn codex(jsonl: &str, seen: i64) -> Option<Plan> {
     jsonl.lines().rev().filter(|l| l.contains("rate_limits")).find_map(|l| {
@@ -223,58 +324,9 @@ pub fn codex(jsonl: &str, seen: i64) -> Option<Plan> {
     })
 }
 
-/// One of the files in which T3 Code keeps what it knows about a provider.
-pub fn t3(json: &str) -> Option<Plan> {
-    let v: Value = serde_json::from_str(json).ok()?;
-    let text = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default();
-    if v.get("enabled").and_then(Value::as_bool) == Some(false) {
-        return None;
-    }
-    let limits = v.get("usageLimits")?;
-    let windows: Vec<_> = limits
-        .get("windows")?
-        .as_array()?
-        .iter()
-        .filter_map(|w| {
-            let label = w.get("label").and_then(Value::as_str).unwrap_or_default();
-            Some(Window {
-                label: if ["", "Session", "Weekly", "Monthly", "Overall"].contains(&label) { String::new() } else { label.into() },
-                used: num(w, &["usedPercent"])? as f32,
-                resets_at: w.get("resetsAt").and_then(moment).unwrap_or(0),
-                length: length(num(w, &["windowDurationMins"])),
-            })
-        })
-        .collect();
-    let (driver, instance) = (text("driver"), text("instanceId"));
-    let maker = match driver {
-        "claudeAgent" => "Claude".into(),
-        "opencode" => "OpenCode".into(),
-        d => crate::i18n::capital(d),
-    };
-    let id = match instance {
-        "claudeAgent" => "claude",
-        "" => driver,
-        i => i,
-    };
-    if windows.is_empty() || id.is_empty() {
-        return None;
-    }
-    Some(Plan {
-        id: id.into(),
-        name: if text("displayName").is_empty() { maker.clone() } else { text("displayName").into() },
-        maker,
-        windows,
-        seen: limits.get("checkedAt").and_then(moment).unwrap_or(0),
-        spare: limits.pointer("/resetCredits/availableCount").and_then(Value::as_u64).unwrap_or(0) as u32,
-    })
-}
-
 /// Numbers somebody writes down for us: one account, a list of them, or `{"accounts": […]}`.
 /// `{"name": "…", "windows": [{"label": "…", "used": 42, "of": 100, "resets_at": …, "minutes": 10080}]}`
 pub fn own(json: &str, from: &str, seen: i64) -> Vec<Plan> {
-    if let Some(p) = t3(json) {
-        return vec![p];
-    }
     let Ok(v) = serde_json::from_str::<Value>(json) else { return vec![] };
     let list = match v.get("accounts").unwrap_or(&v) {
         Value::Array(a) => a.clone(),
@@ -322,6 +374,36 @@ mod tests {
         for bad in ["", "[]", "{}", r#"{"samples":[]}"#, r#"{"samples":[{"t":1,"u":{}}]}"#, r#"{"samples":[{"t":"x","u":{"fh":1}}]}"#] {
             assert_eq!(claude_app(bad, 0), None, "{bad}");
         }
+    }
+    #[test]
+    fn reads_the_live_claude_usage() {
+        let with_limits = r#"{"limits":[{"kind":"session","percent":12,"resets_at":1000},{"kind":"weekly_all","percent":34,"resets_at":2000},{"kind":"weekly_scoped","percent":56,"resets_at":3000,"scope":{"model":{"display_name":"Opus"}}},{"kind":"other","percent":99}],"spend":{"enabled":true,"percent":51,"used":{"amount_minor":7623,"currency":"USD","exponent":2},"limit":{"amount_minor":15000,"currency":"USD","exponent":2}}}"#;
+        let p = claude_api(with_limits, 50).unwrap();
+        assert_eq!(p.id, "claude");
+        assert_eq!(p.windows.len(), 4);
+        assert_eq!(p.windows[0], win(12.0, 1000, 5 * 3600));
+        assert_eq!(p.windows[1], win(34.0, 2000, 7 * DAY));
+        assert_eq!((p.windows[2].label.as_str(), p.windows[2].used), ("Opus", 56.0));
+        assert_eq!((p.windows[3].label.as_str(), p.windows[3].used, p.windows[3].length), ("$76.23 / $150.00", 51.0, 30 * DAY));
+        let only_spend =
+            r#"{"five_hour":null,"seven_day":null,"limits":[],"spend":{"enabled":true,"percent":51,"used":{"amount_minor":7623,"exponent":2},"limit":{"amount_minor":15000,"exponent":2}}}"#;
+        assert_eq!(claude_api(only_spend, 50).unwrap().windows.len(), 1);
+        let old = r#"{"five_hour":{"utilization":9,"resets_at":"1970-01-01T01:00:00Z"},"seven_day":{"utilization":20,"resets_at":null}}"#;
+        assert_eq!(claude_api(old, 0).unwrap().windows, [win(9.0, 3600, 5 * 3600), win(20.0, 0, 7 * DAY)]);
+        assert_eq!(claude_api(r#"{"limits":[],"spend":{"enabled":false}}"#, 0), None);
+    }
+    #[test]
+    fn reads_the_live_opencode_usage() {
+        let console = r#"{"product":"go","access":{"meters":{"fiveHour":{"resetsAt":"1970-01-01T01:00:00Z","limitMicroCents":"1000","usedMicroCents":"250"},"week":{"resetsAt":"1970-01-08T00:00:00Z","limitMicroCents":"2000","usedMicroCents":"1900"},"month":{"limitMicroCents":"0","usedMicroCents":"0"}}}}"#;
+        let p = opencode_console(console, 10).unwrap();
+        assert_eq!((p.id.as_str(), p.windows.len()), ("opencode", 2));
+        assert_eq!(p.windows[0], win(25.0, 3600, 5 * 3600));
+        assert_eq!(p.windows[1], win(95.0, 7 * DAY, 7 * DAY));
+        assert_eq!(opencode_console(r#"{"product":"free","access":{"meters":{}}}"#, 10), None);
+        let key = r#"{"usage":{"rolling":{"percent":11,"resetInSec":60},"weekly":{"used":50,"limit":200},"monthly":{"percent":77,"resetsAt":"1970-01-31T00:00:00Z"}}}"#;
+        let p = opencode_usage(key, 1000).unwrap();
+        assert_eq!(p.windows, [win(11.0, 1060, 5 * 3600), win(25.0, 0, 7 * DAY), win(77.0, 30 * DAY, 30 * DAY)]);
+        assert_eq!(opencode_usage("{}", 0), None);
     }
     #[test]
     fn an_older_reading_can_know_when_it_starts_over() {
@@ -379,26 +461,11 @@ mod tests {
         let newest = newest_codex(&files, None, |file| Some(file.as_ref()?.as_bytes().to_vec())).unwrap();
         assert_eq!((newest.seen, newest.windows[0].resets_at), (75, 105));
     }
-    const T3: &str = r#"{"displayName":"Work","driver":"cursor","instanceId":"cursor_work","enabled":true,"auth":{"x":1},"usageLimits":{"checkedAt":"1970-01-02T00:00:10.500Z","windows":[
-        {"id":"a","kind":"monthly","label":"Other Models","usedPercent":100,"resetsAt":"1970-01-03T01:00:00.000Z","windowDurationMins":44640},
-        {"id":"t","kind":"monthly","label":"Overall","usedPercent":66.6,"resetsAt":"1970-01-03T01:00:00.000Z","windowDurationMins":44640}],"resetCredits":{"availableCount":2}}}"#;
-    #[test]
-    fn reads_t3_code() {
-        let p = t3(T3).unwrap();
-        assert_eq!((p.id.as_str(), p.name.as_str(), p.maker.as_str(), p.seen, p.spare), ("cursor_work", "Work", "Cursor", DAY + 10, 2));
-        assert_eq!(p.windows[1], win(66.6, 2 * DAY + 3600, 44640 * 60));
-        assert_eq!(p.main(Number::Fullest, 0).unwrap().used, 66.6, "one model being used up is not the whole plan");
-        assert_eq!(t3(r#"{"driver":"claudeAgent","instanceId":"claudeAgent","usageLimits":{"windows":[{"label":"Weekly","usedPercent":3}]}}"#).unwrap().id, "claude");
-        for bad in ["", "[]", "{}", r#"{"driver":"x","usageLimits":{"windows":[],"unavailable":{}}}"#, &T3.replace("true", "false")] {
-            assert_eq!(t3(bad), None, "{bad}");
-        }
-    }
     #[test]
     fn reads_what_people_write() {
         let p = own(r#"[{"name":"Budget","windows":[{"label":"Tokens","used":5,"of":20,"resets_at":"1970-01-02","minutes":60}]},{"name":"empty","windows":[]},7]"#, "f", 9);
         assert_eq!((p.len(), p[0].id.as_str(), p[0].windows[0].used, p[0].windows[0].resets_at, p[0].seen), (1, "f#Budget", 25.0, DAY, 9));
         assert_eq!(own(r#"{"accounts":[{"name":"A","windows":[{"used":300}]}]}"#, "f", 0)[0].windows[0].used, 100.0);
-        assert_eq!(own(T3, "f", 0)[0].id, "cursor_work");
         assert!(own("{", "f", 0).is_empty() && own("{}", "f", 0).is_empty());
     }
     #[test]

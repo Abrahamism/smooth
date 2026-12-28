@@ -314,16 +314,23 @@ fn rows(l: &mut List, p: Page) {
         Page::Alerts => {
             l.section(tr("Notifications"));
             l.toggle(tr("Do not disturb"), tr("New ones wait quietly in the home panel"), cfg.alerts.do_not_disturb, |c| c.alerts.do_not_disturb ^= true);
-            l.toggle(tr("Show in the pill"), "", cfg.alerts.in_pill, |c| c.alerts.in_pill ^= true);
+            l.toggle(tr("Show previews"), "", cfg.alerts.in_pill, |c| c.alerts.in_pill ^= true);
+            let prev = cfg.alerts.preview;
+            let top = |on: bool| -> Change { Rc::new(move |c: &mut Config| c.alerts.preview = PreviewPos::from_parts(on, c.alerts.preview.side())) };
+            let side = |at: u8| -> Change { Rc::new(move |c: &mut Config| c.alerts.preview = PreviewPos::from_parts(c.alerts.preview.top(), at)) };
+            l.choose(tr("Place on the screen"), "", &[(tr("Top").to_string(), prev.top(), Act::Set(top(true))), (tr("Bottom").to_string(), !prev.top(), Act::Set(top(false)))]);
+            l.choose(
+                tr("Alignment"),
+                "",
+                &[
+                    (tr("Left").to_string(), prev.side() == 0, Act::Set(side(0))),
+                    (tr("Centre").to_string(), prev.side() == 1, Act::Set(side(1))),
+                    (tr("Right").to_string(), prev.side() == 2, Act::Set(side(2))),
+                ],
+            );
             l.pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; tr("4 s") => 4, tr("6 s") => 6, tr("10 s") => 10, tr("20 s") => 20));
             l.toggle(tr("Offer login codes"), tr("A code from a message is one click from the clipboard"), cfg.alerts.codes, |c| c.alerts.codes ^= true);
             l.toggle(tr("Screenshots"), tr("They wait in the pill for a moment, to be dragged where you need them"), cfg.alerts.shots, |c| c.alerts.shots ^= true);
-            l.section("T3 Code");
-            l.pick(
-                tr("Agents"),
-                if st.found.t3.is_some() { tr("The pill tells, a click opens the thread") } else { tr("T3 Code is not on this computer") },
-                picks!(cfg.alerts.agents, alerts.agents; tr("Off") => Agents::Off, tr("When needed") => Agents::Needed, tr("Also when done") => Agents::All),
-            );
             l.section(tr("From other programs"));
             for id in &cfg.alerts.muted {
                 let k = id.clone();
@@ -370,15 +377,7 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::Ai => {
             l.section(tr("Where the numbers come from"));
-            match st.found.t3 {
-                Some(n) => {
-                    let sub = format!("{} {}", tr("Found:"), plural(n as u64, "account with limits", "accounts with limits"));
-                    l.toggle("T3 Code", &sub, cfg.ai.t3, |c| c.ai.t3 ^= true)
-                }
-                None => {
-                    l.row("T3 Code", tr("Not on this PC. It knows the limits of all accounts you use in it"), 0.0);
-                }
-            }
+            l.toggle("OpenCode", tr("Reads your limits from OpenCode, never your account"), cfg.ai.opencode, |c| c.ai.opencode ^= true);
             let (now, sub) = match (cfg.ai.claude, st.claude_ready, st.found.claude) {
                 (true, true, _) => (Claude::Code, tr("Connected: limits update while you use it")),
                 (true, _, true) => (Claude::App, tr("Claude Code also tells when limits start over")),

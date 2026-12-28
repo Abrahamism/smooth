@@ -4,9 +4,8 @@ use crate::state::*;
 use crate::ui::*;
 use crate::{layout, views};
 use smooth_compose::{Bitmap, Gfx, Painter};
-use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{rgb, Color, Palette};
-use smooth_core::config::{Agents, Config, Island};
+use smooth_core::config::{Config, Island};
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Sky, Town, Weather};
@@ -88,17 +87,36 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
         "bar" => return Some(vec![]),
-        "home" => What::Home,
-        "month" => {
-            st.month = true;
-            st.tab = Tab::Todo;
-            What::Home
+        "home" | "hub" => What::Hub,
+        "clock" | "month" => {
+            st.month = name == "month";
+            What::Clock
         }
+        "player" => What::Player,
         "notes" => {
             st.tab = Tab::Notes;
-            What::Home
+            What::Hub
+        }
+        "toast" => {
+            let soon = Instant::now() + Duration::from_secs(60);
+            st.toast = st.notes.first().map(|n| Toast { note: n.clone(), until: soon, to: To::Sender });
+            What::Toast
+        }
+        "shot-preview" => {
+            copy(st);
+            let id = st.stash.items.iter().find_map(|i| i.picture.as_ref().map(|_| i.id))?;
+            st.shot = Some(Shot { id, until: Instant::now() + Duration::from_secs(60), away: false });
+            What::ShotPreview
         }
         "start" => What::Start,
+        "pill-idle" => {
+            (st.track, st.code, st.timer) = (None, None, None);
+            What::Island(Island::Pill)
+        }
+        "player-idle" => {
+            st.track = None;
+            What::Player
+        }
         "search" => {
             st.drafts.insert(Field::Search, TextBox::new("no"));
             st.field = Some(Field::Search);
@@ -144,7 +162,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         }
         "newer" => {
             st.update = new_version(true);
-            What::Home
+            What::Clock
         }
         "switcher" => What::Switcher,
         "windows" => What::Windows("Notes".into()),
@@ -222,14 +240,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 let soon = Instant::now() + Duration::from_secs(60);
                 match mode {
                     "toast" => st.toast = st.notes.first().map(|n| Toast { note: n.clone(), until: soon, to: To::Sender }),
-                    "agent" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Question)]),
-                    "agents" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Working), agent("Release notes", Phase::Working)]),
                     "code" => {}
                     "volume" => st.volume_until = Some(soon),
                     "timer" => st.timer = Some(Timer { total: 1500, ends: Instant::now() + Duration::from_secs(1112), paused: None, focus: true }),
                     _ => {}
                 }
-                st.cfg.alerts.agents = Agents::All;
                 if mode != "code" {
                     st.code = None;
                 }
@@ -390,10 +405,6 @@ fn new_version(newer: bool) -> Update {
     Update { release: Some(release), stage: Stage::Rest, looked: Some(Date::new(2026, 5, 14).at(16 * 60)) }
 }
 
-fn agent(title: &str, phase: Phase) -> Agent {
-    Agent { id: title.into(), title: title.into(), project: "Notes".into(), run: String::new(), phase }
-}
-
 fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
     for i in (1..=14).rev() {
         let g = i as f32 * 1.6;
@@ -403,8 +414,8 @@ fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
     p.stroke(r, radius, 1.0, st.pal.rim);
 }
 
-/// One view the way the compositor would show it.
-pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
+/// One view the way the compositor would show it, scrolled down its body by `scroll`.
+pub fn view_at(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect, scroll: f32) -> Out {
     let mut out = Out::default();
     p.inner(r, |p| {
         let mut ui = Ui::new(p, st, ctx);
@@ -433,7 +444,7 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
         }
         if let Some((r, h)) = out.body {
             p.clip(r);
-            p.inner(rect(r.x, r.y, r.w, h), |p| {
+            p.inner(rect(r.x, r.y - scroll, r.w, h), |p| {
                 let mut ui = Ui::new(p, st, ctx);
                 views::body(&mut ui, w);
                 let o = ui.out;
@@ -448,6 +459,28 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
         }
     });
     out
+}
+/// One view the way the compositor would show it.
+pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
+    view_at(p, st, ctx, w, r, 0.0)
+}
+/// A picture of a panel, taken without putting it on screen, for its own genie.
+pub fn snapshot(gfx: &Rc<Gfx>, st: &State, ctx: Ctx, what: &What, scale: f32, scroll: f32) -> Option<Pixels> {
+    let (uw, uh) = views::size(st, &gfx.shared, ctx, what);
+    let (pw, ph) = (((uw * scale).round() as i32).max(1) as u32, ((uh * scale).round() as i32).max(1) as u32);
+    let px = gfx
+        .offscreen(pw, ph, scale, |p| {
+            let r = rect(0.0, 0.0, uw, uh);
+            let radius = views::radius(what, uh);
+            let c = &st.pal;
+            // The glass: its solid ground, the tint over it and the rim, as the compositor draws them.
+            p.fill(r, radius, c.solid);
+            p.fill_gradient(r, radius, &[(0.0, c.tint.0), (1.0, c.tint.1)], false);
+            p.stroke(r, radius, 1.0, c.rim);
+            view_at(p, st, ctx, what, r, scroll);
+        })
+        .ok()?;
+    Some(Pixels { w: pw, h: ph, bgra: px })
 }
 fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u32, Vec<u8>)> {
     let sh = &gfx.shared;
@@ -665,7 +698,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         plan("claude", "Claude", "Claude", vec![win("", 58.0, 7200, 18000), win("", 34.0, 4 * 86400, 7 * 86400)], 0),
         plan("codex", "Codex", "Codex", vec![win("", 81.0, 9000, 18000), win("", 61.0, 2 * 86400, 7 * 86400)], 4000),
     ];
-    st.found = crate::jobs::Found { t3: Some(2), claude: true, ..Default::default() };
+    st.found = crate::jobs::Found { claude: true, ..Default::default() };
     st.github = (0..200).map(|i| (day.add(i - 199), [0, 2, 1, 3, 4, 0, 1][(i * i) as usize % 7], (i * i) as u32 % 7 * 2)).map(|(d, l, n)| (d, l, if l == 0 { 0 } else { n.max(1) })).collect();
     for d in 0..7 {
         for (i, a) in ids.iter().enumerate().take(5) {
