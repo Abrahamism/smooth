@@ -9,6 +9,8 @@ those who use Smooth: what they will notice, in plain words.
 
 - On the other screens the bar now carries only the apps; the pill, clock, tray and AI limits stay on the
   main screen.
+- Pinned tray icons that were running before Smooth started now come back too: the tray asks programs
+  again once the desktop has settled.
 
 ### Fixed
 

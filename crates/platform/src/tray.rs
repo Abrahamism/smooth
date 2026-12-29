@@ -402,6 +402,18 @@ unsafe fn lend_tasks(h: HWND) -> isize {
 
 const RAISE: usize = 1;
 const REMIND: usize = 2;
+const REMIND_AGAIN: usize = 3;
+
+/// Explorer raises its own window now and then; whoever is in front gets the icons.
+/// Returns whether our window is the one in front afterwards.
+unsafe fn raise(h: HWND) -> bool {
+    let mut first = unsafe { FindWindowW(w!("Shell_TrayWnd"), None).ok() };
+    if first.is_some_and(|f| f != h) {
+        let _ = unsafe { SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+        first = unsafe { FindWindowW(w!("Shell_TrayWnd"), None).ok() };
+    }
+    first == Some(h)
+}
 
 unsafe extern "system" fn post_taskbar_created(h: HWND, msg: LPARAM) -> BOOL {
     let _ = unsafe { PostMessageW(Some(h), msg.0 as u32, WPARAM(0), LPARAM(0)) };
@@ -458,25 +470,21 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 }
                 ok
             }
-            WM_TIMER if w.0 == REMIND => {
-                let _ = KillTimer(Some(h), REMIND);
+            WM_TIMER if w.0 == REMIND || w.0 == REMIND_AGAIN => {
+                let _ = KillTimer(Some(h), w.0);
+                raise(h);
                 broadcast_taskbar_created();
                 LRESULT(0)
             }
             WM_TIMER => {
                 let bar = lend_tasks(h);
-                // Explorer raises its own window now and then; whoever is in front gets the icons.
-                let mut first = FindWindowW(w!("Shell_TrayWnd"), None).ok();
-                if first.is_some_and(|f| f != h) {
-                    let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-                    first = FindWindowW(w!("Shell_TrayWnd"), None).ok();
-                }
+                let in_front = raise(h);
                 let mut ask = vec![];
                 let dead = HOST.with_borrow_mut(|host| {
                     let host = host.as_mut()?;
                     let n = host.icons.len();
                     host.icons.retain(|i| IsWindow(Some(hwnd(i.hwnd))).as_bool());
-                    ask = host.restart.tick(bar, first == Some(h), &host.icons, window_pid);
+                    ask = host.restart.tick(bar, in_front, &host.icons, window_pid);
                     (n != host.icons.len()).then(|| (host.post.clone(), host.icons.clone()))
                 });
                 if let Some((p, i)) = dead {
@@ -532,9 +540,12 @@ pub fn start(post: Post<Event>) {
         WINDOW.store(id(h), Relaxed);
         SetTimer(Some(h), RAISE, 2000, None);
         broadcast_taskbar_created();
-        // Some programs miss TaskbarCreated while the tray changes hands. Ask once more after
-        // everything has settled, as Windows 11 itself sometimes loses the first message.
+        // Some programs miss TaskbarCreated while the tray changes hands, and programs that were
+        // already running may only answer once our taskbar is in front. Ask once more shortly
+        // after, as Windows 11 itself sometimes loses the first message, and again once everything
+        // that starts with the session has settled.
         SetTimer(Some(h), REMIND, 5000, None);
+        SetTimer(Some(h), REMIND_AGAIN, 20000, None);
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
             DispatchMessageW(&m);
