@@ -16,6 +16,8 @@ those who use Smooth: what they will notice, in plain words.
 
 - Native Windows notification banners with buttons or a picture are now hidden as well, so notifications
   that arrive that way no longer appear twice next to Smooth's own preview.
+- Programs that only show a placeholder window (such as “Choose an app”) no longer leave a button on the
+  bar that opens nothing when pressed.
 
 ## 0.6.3
 

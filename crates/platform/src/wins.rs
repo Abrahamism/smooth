@@ -81,6 +81,12 @@ fn on_taskbar(h: HWND) -> bool {
         if !IsWindowVisible(h).as_bool() {
             return false;
         }
+        // Interim placeholders (like the Open With dummy window) are visible but have no size:
+        // there is nothing to show a button for, and nothing to bring forward.
+        let mut r = RECT::default();
+        if !GetWindowRect(h, &mut r).is_ok() || r.right <= r.left || r.bottom <= r.top {
+            return false;
+        }
         let ex = WINDOW_EX_STYLE(GetWindowLongW(h, GWL_EXSTYLE) as u32);
         if click_through(ex) {
             return false;
@@ -901,6 +907,16 @@ mod tests {
             if after.1 {
                 assert_eq!(after, (false, true), "minimized: not to be put away again, but to be brought back");
             }
+        }
+    }
+    #[test]
+    fn a_zero_sized_window_is_not_on_the_taskbar() {
+        unsafe {
+            let w = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("dummy"), WS_POPUP | WS_VISIBLE, 0, 0, 0, 0, None, None, None, None).unwrap();
+            assert!(!on_taskbar(w), "an interim placeholder has no button to press");
+            let _ = SetWindowPos(w, None, 0, 0, 120, 80, SWP_NOMOVE | SWP_NOACTIVATE);
+            assert!(on_taskbar(w), "once it has a size it is a window like any other");
+            DestroyWindow(w).unwrap();
         }
     }
     #[test]
