@@ -395,6 +395,8 @@ pub struct State {
     pub notes: Vec<os::notify::Note>,
     pub notes_denied: bool,
     pub toast: Option<Toast>,
+    /// The pointer rests on the floating preview: its long lines scroll by, like song titles do.
+    pub toast_hover: bool,
     pub code: Option<Code>,
     pub shot: Option<Shot>,
     pub volume_until: Option<Instant>,
@@ -480,6 +482,7 @@ impl State {
             notes: vec![],
             notes_denied: false,
             toast: None,
+            toast_hover: false,
             code: None,
             shot: None,
             volume_until: None,

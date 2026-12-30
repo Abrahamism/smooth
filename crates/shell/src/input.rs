@@ -234,6 +234,12 @@ impl App {
             return;
         }
         let was = std::mem::replace(&mut self.hover, hit);
+        // Resting on the floating preview lets its long lines scroll by.
+        let over_toast = matches!(hit, Some((_, Slot::Toast, _)));
+        if self.st.toast_hover != over_toast {
+            self.st.toast_hover = over_toast;
+            self.dirty |= topic::VIEW;
+        }
         // Another surface than before: that one loses its highlight.
         if let Some((w, slot, _)) = was.filter(|w| hit.is_none_or(|h| (h.0, h.1) != (w.0, w.1))) {
             if let Some(k) = self.index(w) {

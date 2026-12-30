@@ -1,7 +1,7 @@
 //! The floating preview of a new notification.
 use crate::state::*;
 use crate::ui::*;
-use smooth_compose::painter::Shared;
+use smooth_compose::{painter::Shared, Align};
 use smooth_core::i18n::tr;
 use smooth_core::{rect, Rect};
 
@@ -82,6 +82,18 @@ pub fn draw(ui: &mut Ui) {
     r.cut_right(8.0);
     let title = if n.title.is_empty() { &n.app } else { &n.title };
     let body = if n.body.is_empty() { n.app.clone() } else { n.body.replace('\n', " · ") };
-    ui.text(title, rect(r.x, a.y + 12.0, r.w, 20.0), 13.5, 600, c.text);
-    ui.text(&body, rect(r.x, a.y + 32.0, r.w, 18.0), 12.5, 400, c.dim);
+    let title_r = rect(r.x, a.y + 12.0, r.w, 20.0);
+    let body_r = rect(r.x, a.y + 32.0, r.w, 18.0);
+    // With the pointer resting here, a line too long for its place scrolls by instead of being cut off.
+    let scrolling = st.toast_hover && st.cfg.look.marquee && st.look.animations;
+    if scrolling && ui.p.measure(&body, 12.5, 400) > body_r.w {
+        ui.text(title, title_r, 13.5, 600, c.text);
+        ui.out.marquee = Some((body_r, body, Ui::style(12.5, 400, c.dim, Align::Left)));
+    } else if scrolling && ui.p.measure(title, 13.5, 600) > title_r.w {
+        ui.out.marquee = Some((title_r, title.to_string(), Ui::style(13.5, 600, c.text, Align::Left)));
+        ui.text(&body, body_r, 12.5, 400, c.dim);
+    } else {
+        ui.text(title, title_r, 13.5, 600, c.text);
+        ui.text(&body, body_r, 12.5, 400, c.dim);
+    }
 }

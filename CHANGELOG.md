@@ -11,6 +11,8 @@ those who use Smooth: what they will notice, in plain words.
   main screen.
 - Pinned tray icons that were running before Smooth started now come back too: the tray asks programs
   again once the desktop has settled.
+- Resting the pointer on a notification preview scrolls its long message by, the way song titles do on
+  the pill, instead of leaving it cut off.
 
 ### Fixed
 
