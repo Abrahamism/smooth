@@ -403,6 +403,7 @@ unsafe fn lend_tasks(h: HWND) -> isize {
 const RAISE: usize = 1;
 const REMIND: usize = 2;
 const REMIND_AGAIN: usize = 3;
+const REMIND_LATER: usize = 4;
 
 /// Explorer raises its own window now and then; whoever is in front gets the icons.
 /// Returns whether our window is the one in front afterwards.
@@ -415,16 +416,11 @@ unsafe fn raise(h: HWND) -> bool {
     first == Some(h)
 }
 
-unsafe extern "system" fn post_taskbar_created(h: HWND, msg: LPARAM) -> BOOL {
-    let _ = unsafe { PostMessageW(Some(h), msg.0 as u32, WPARAM(0), LPARAM(0)) };
-    BOOL(1)
-}
-
 fn broadcast_taskbar_created() {
     let msg = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
-    // HWND_BROADCAST does not reach some tray apps. Post to every top-level window instead, as
-    // Windows itself does when the taskbar is created again.
-    let _ = unsafe { EnumWindows(Some(post_taskbar_created), LPARAM(msg as isize)) };
+    // The way Windows itself announces a new taskbar. Posting to every top-level window instead
+    // does not reach message-only tray windows, and some programs (FortiTray) only answer this.
+    let _ = unsafe { SendNotifyMessageW(HWND_BROADCAST, msg, WPARAM(0), LPARAM(0)) };
 }
 
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -470,7 +466,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 }
                 ok
             }
-            WM_TIMER if w.0 == REMIND || w.0 == REMIND_AGAIN => {
+            WM_TIMER if w.0 == REMIND || w.0 == REMIND_AGAIN || w.0 == REMIND_LATER => {
                 let _ = KillTimer(Some(h), w.0);
                 raise(h);
                 broadcast_taskbar_created();
@@ -546,6 +542,7 @@ pub fn start(post: Post<Event>) {
         // that starts with the session has settled.
         SetTimer(Some(h), REMIND, 5000, None);
         SetTimer(Some(h), REMIND_AGAIN, 20000, None);
+        SetTimer(Some(h), REMIND_LATER, 60000, None);
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
             DispatchMessageW(&m);

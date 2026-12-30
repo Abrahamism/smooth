@@ -10,7 +10,8 @@ those who use Smooth: what they will notice, in plain words.
 - On the other screens the bar now carries only the apps; the pill, clock, tray and AI limits stay on the
   main screen.
 - Pinned tray icons that were running before Smooth started now come back too: the tray asks programs
-  again once the desktop has settled.
+  again once the desktop has settled, broadcasting `TaskbarCreated` the way Windows does so programs
+  like FortiClient, which listen for the broadcast, register their icons with Smooth as well.
 - Resting the pointer on a notification preview scrolls its long message by, the way song titles do on
   the pill, instead of leaving it cut off.
 
