@@ -807,6 +807,9 @@ impl App {
         }
         let (ctrl, shift) = (win::held(VK_CONTROL), win::held(VK_SHIFT));
         if self.shown.panel.is_none() && self.shown.menu.is_none() {
+            if k == VK_ESCAPE && self.focus.is_some() {
+                self.show_focus(None);
+            }
             return;
         }
         let menu = self.shown.menu.is_some();

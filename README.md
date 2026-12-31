@@ -78,6 +78,7 @@ Versión **0.6.4**. Cada punto se explica abajo o en la sección correspondiente
 | Otras pantallas solo apps | Automático con la barra en todas las pantallas | La pill, el reloj, la bandeja y los límites de IA viven solo en la pantalla principal |
 | Iconos anclados al arrancar | Automático | Vuelven aunque Smooth abra después que las apps que los tienen |
 | Sin botones fantasma | Automático | Las ventanas provisionales sin tamaño (p. ej. “Elegir una aplicación”) no ocupan un sitio en la barra |
+| Flyouts de bandeja junto a su barra | Automático | Paneles emergentes como PowerToys Quick Access o Nextcloud se colocan bajo la isla superior (o junto al icono en la barra); ventanas normales y menús nativos no se mueven |
 | Ajustes rediseñados | Icono de Ajustes del menú de la isla | Sidebar con búsqueda Ctrl+K, secciones, descripciones y tarjetas agrupadas; nuevo logo e icono |
 | Icono de Inicio de Windows | Barra inferior | Reemplaza los cuatro puntos por el logo de Windows |
 | Notificaciones que no vuelven | Automático | Lo descartado o limpiado no reaparece al reabrir el panel ni tras reiniciar Smooth |

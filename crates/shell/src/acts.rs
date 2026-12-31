@@ -5,6 +5,7 @@ use crate::overlay::{grows_from, panel_owner, Slot};
 use crate::state::*;
 use crate::surface::{Poke, STEP};
 use crate::views::topic;
+use smooth_core::config::Island;
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::removal::Remove;
@@ -498,11 +499,22 @@ impl App {
             let point = |x: f32, y: f32| (screen.m.x + (x * screen.scale).round() as i32, screen.m.y + (y * screen.scale).round() as i32);
             let (x, y) = point(at.x, at.y);
             let ((left, top), (right, bottom)) = (point(at.from.x, at.from.y), point(at.from.right(), at.from.bottom()));
+            // The fixed top island anchors flyouts opened from its icons or its panels (the panel
+            // closes while the flyout stays). Icons on the bar keep the icon itself as anchor.
+            let top_island = if matches!(at.slot, Slot::Bar(Island::Tray)) {
+                None
+            } else {
+                screen.island(Island::Top).map(|r| {
+                    let (left, top) = point(r.x, r.y);
+                    let (right, bottom) = point(r.right(), r.bottom());
+                    RECT { left, top, right, bottom }
+                })
+            };
             // Some programs open their menu with the left button too.
             if c == tray::Click::Right || self.shown.panel.is_none() {
                 self.begin_tray_menu(screen.input, t.hwnd, tray::owner_pid(&t));
             }
-            tray::click(&t, c, x, y, RECT { left, top, right, bottom });
+            tray::click(&t, c, x, y, RECT { left, top, right, bottom }, top_island);
         }
     }
     pub fn copy(&self, t: &str) -> bool {

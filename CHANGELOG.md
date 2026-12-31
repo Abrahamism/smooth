@@ -21,6 +21,11 @@ those who use Smooth: what they will notice, in plain words.
   that arrive that way no longer appear twice next to Smooth's own preview.
 - Programs that only show a placeholder window (such as “Choose an app”) no longer leave a button on the
   bar that opens nothing when pressed.
+- Tray flyouts from other programs, such as PowerToys Quick Access, now open beside the tray icon that
+  was clicked instead of a corner of the screen. Those opened from the fixed top island or its panels hang
+  just under the island, even after the panel closes. Normal app windows and native menus stay where they are.
+- The keyboard focus frame no longer stays behind on the top island after a panel closes or another
+  window takes the keyboard.
 
 ## 0.6.3
 

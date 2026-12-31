@@ -759,6 +759,10 @@ impl App {
                     return;
                 }
                 self.active = on;
+                if !on {
+                    // The keyboard shows nowhere once another window has it.
+                    self.show_focus(None);
+                }
                 if self.tray_menu.is_some() {
                     self.tray_foreground(false);
                     return;
@@ -1025,6 +1029,9 @@ impl App {
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
             Msg::Windows(wins::Change::Foreground) => {
                 self.tray_foreground(false);
+                if !self.screens.iter().any(|s| s.input == wins::foreground()) {
+                    self.show_focus(None);
+                }
                 if self.game {
                     self.after(Tick::Windows, 40);
                 }
@@ -1722,7 +1729,7 @@ impl App {
         self.passing = None;
         self.shown.tip = None;
         self.st.monitor = monitor;
-        self.focus = None;
+        self.show_focus(None);
         self.set_field(None);
         if fresh {
             self.switch_cursor = matches!(what, What::Switcher).then(|| self.pointer());
@@ -1809,6 +1816,7 @@ impl App {
     pub fn close(&mut self, back: bool) {
         self.clear_tray_menu();
         self.close_menu();
+        self.show_focus(None);
         self.shown.tip = None;
         let Some(p) = self.shown.panel.take() else { return };
         if p.what == What::Switcher {
@@ -1821,7 +1829,6 @@ impl App {
             self.set(|c| c.general.welcomed = true);
         }
         let _ = self.to.audio.send(audio::Cmd::Watch(false));
-        self.focus = None;
         self.soft = false;
         self.switch_cursor = None;
         self.dirty |= topic::VIEW;
@@ -1847,7 +1854,7 @@ impl App {
     }
     pub fn close_menu(&mut self) {
         if self.shown.menu.take().is_some() {
-            self.focus = None;
+            self.show_focus(None);
             self.dirty |= topic::VIEW;
         }
     }
@@ -1855,7 +1862,7 @@ impl App {
         self.clear_tray_menu();
         self.shown.tip = None;
         self.cancel(Tick::Tip);
-        self.focus = None;
+        self.show_focus(None);
         self.shown.menu = Some(Panel { what, monitor, from: rect(x, y, 0.0, 0.0) });
         self.dirty |= topic::VIEW;
         if !self.run.hands_off {

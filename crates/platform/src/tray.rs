@@ -576,7 +576,8 @@ pub enum Click {
 }
 
 /// Tell the icon's owner it was clicked at a point on screen. `place`: where the icon itself is.
-pub fn click(i: &Icon, c: Click, x: i32, y: i32, place: RECT) {
+/// `top_island`: the fixed top island when the icon is on it or in a panel opened from it.
+pub fn click(i: &Icon, c: Click, x: i32, y: i32, place: RECT, top_island: Option<RECT>) {
     unsafe {
         if i.callback == 0 || !IsWindow(Some(hwnd(i.hwnd))).as_bool() {
             return;
@@ -584,6 +585,9 @@ pub fn click(i: &Icon, c: Click, x: i32, y: i32, place: RECT) {
         *CLICKED.lock().unwrap() = Some(Clicked { hwnd: i.hwnd, uid: i.uid, guid: i.guid, place });
         let mut pid = 0;
         GetWindowThreadProcessId(hwnd(i.hwnd), Some(&mut pid));
+        if c == Click::Left {
+            crate::wins::anchor_flyout(place, pid, top_island);
+        }
         let _ = AllowSetForegroundWindow(pid);
         let modern = i.version >= 4;
         let send = |msg: u32| {

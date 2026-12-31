@@ -2,11 +2,13 @@
 use crate::image::{self, Pixels};
 use crate::util::{file_stem, hwnd, id, process_path, reg_keys, reg_text, text};
 use crate::Post;
+use smooth_core::flyout::{self, Anchor, Area, Candidate};
 use smooth_core::layout::land;
 use smooth_core::{rect, Rect};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -723,6 +725,182 @@ pub enum Change {
     Bubble(isize),
 }
 
+fn area(r: RECT) -> Area {
+    Area { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
+}
+
+fn monitor_of_rect(r: RECT) -> Option<RECT> {
+    unsafe {
+        let m = MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST);
+        let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        GetMonitorInfoW(m, &mut i).as_bool().then_some(i.rcMonitor)
+    }
+}
+
+fn on_screen(h: HWND) -> bool {
+    unsafe {
+        if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() || cloaked(h) {
+            return false;
+        }
+        let mut r = RECT::default();
+        GetWindowRect(h, &mut r).is_ok() && r.right > r.left && r.bottom > r.top
+    }
+}
+
+fn on_screen_windows() -> HashSet<isize> {
+    unsafe extern "system" fn add(h: HWND, l: LPARAM) -> BOOL {
+        let set = unsafe { &mut *(l.0 as *mut HashSet<isize>) };
+        if on_screen(h) {
+            set.insert(id(h));
+        }
+        true.into()
+    }
+    let mut set = HashSet::new();
+    unsafe {
+        let _ = EnumWindows(Some(add), LPARAM(&mut set as *mut _ as isize));
+    }
+    set
+}
+
+fn is_descendant(pid: u32, owner: u32) -> bool {
+    if pid == owner {
+        return true;
+    }
+    if pid == 0 || owner == 0 || pid == std::process::id() {
+        return false;
+    }
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return false };
+        let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut parent = HashMap::new();
+        let mut more = Process32FirstW(snap, &mut e).is_ok();
+        while more {
+            parent.insert(e.th32ProcessID, e.th32ParentProcessID);
+            more = Process32NextW(snap, &mut e).is_ok();
+        }
+        let _ = CloseHandle(snap);
+        let mut p = pid;
+        for _ in 0..16 {
+            let Some(&up) = parent.get(&p) else { break };
+            if up == owner {
+                return true;
+            }
+            if up == 0 || up == p {
+                break;
+            }
+            p = up;
+        }
+        false
+    }
+}
+
+fn flyout_candidate(h: HWND) -> Option<Candidate> {
+    unsafe {
+        let mut r = RECT::default();
+        if GetWindowRect(h, &mut r).is_err() {
+            return None;
+        }
+        let class = class(h);
+        let style = WINDOW_STYLE(GetWindowLongW(h, GWL_STYLE) as u32);
+        let ex = WINDOW_EX_STYLE(GetWindowLongW(h, GWL_EXSTYLE) as u32);
+        let owned = GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid());
+        Some(Candidate {
+            area: area(r),
+            top_level: GetAncestor(h, GA_ROOT) == h,
+            visible: IsWindowVisible(h).as_bool(),
+            minimized: IsIconic(h).as_bool(),
+            cloaked: cloaked(h),
+            owned,
+            in_taskbar: on_taskbar(h),
+            app_window: ex.contains(WS_EX_APPWINDOW),
+            thick_frame: style.contains(WS_THICKFRAME),
+            native_menu: class == "#32768",
+            dialog: class == "#32770",
+        })
+    }
+}
+
+const FLYOUT_WINDOW: Duration = Duration::from_millis(1800);
+
+struct Flyout {
+    anchor: Anchor,
+    owner: u32,
+    at: Instant,
+    before: HashSet<isize>,
+    tracked: Option<isize>,
+}
+
+static FLYOUT: Mutex<Option<Flyout>> = Mutex::new(None);
+
+fn flyout_lock() -> std::sync::MutexGuard<'static, Option<Flyout>> {
+    FLYOUT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Remember the tray icon that was clicked, so a flyout that opens far from it can be put beside it.
+/// `top_island`: the fixed top island when the icon lives there or in one of its panels.
+pub fn anchor_flyout(icon: RECT, owner_pid: u32, top_island: Option<RECT>) {
+    if owner_pid == 0 || owner_pid == std::process::id() || elevated(owner_pid) {
+        return;
+    }
+    if icon.right <= icon.left || icon.bottom <= icon.top {
+        return;
+    }
+    let Some(monitor) = monitor_of_rect(icon) else { return };
+    let top_island = top_island.filter(|r| r.right > r.left && r.bottom > r.top).map(area);
+    let before = on_screen_windows();
+    *flyout_lock() = Some(Flyout { anchor: Anchor { icon: area(icon), monitor: area(monitor), top_island }, owner: owner_pid, at: Instant::now(), before, tracked: None });
+}
+
+fn current_area(h: HWND) -> Option<Area> {
+    unsafe {
+        let mut r = RECT::default();
+        GetWindowRect(h, &mut r).is_ok().then(|| area(r))
+    }
+}
+
+fn place_flyout(h: HWND, target: Area) -> bool {
+    unsafe { SetWindowPos(h, None, target.left, target.top, 0, 0, SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER | SWP_ASYNCWINDOWPOS).is_ok() }
+}
+
+/// A window was shown or uncloaked: see if it is the flyout of the tray icon clicked a moment ago
+/// and put it beside that icon (or under the top island) without taking focus. Nothing runs on a
+/// timer: the work happens on the event the app itself causes, and only during a short window.
+unsafe fn flyout_check(h: HWND, shown: bool) {
+    let id = id(h);
+    let mut guard = flyout_lock();
+    let Some(flyout) = guard.as_mut() else { return };
+    if Instant::now().duration_since(flyout.at) > FLYOUT_WINDOW {
+        *guard = None;
+        return;
+    }
+    if let Some(tracked) = flyout.tracked {
+        if tracked != id {
+            return;
+        }
+        if let Some(target) = flyout_candidate(h).and_then(|c| flyout::target(&flyout.anchor, &c)) {
+            if current_area(h) != Some(target) {
+                let _ = place_flyout(h, target);
+            }
+        }
+        return;
+    }
+    if !shown || flyout.before.contains(&id) || !on_screen(h) {
+        return;
+    }
+    if unsafe { GetAncestor(h, GA_ROOT) } != h {
+        return;
+    }
+    let p = pid(h);
+    if p == 0 || p == std::process::id() || elevated(p) || !is_descendant(p, flyout.owner) {
+        return;
+    }
+    let Some(c) = flyout_candidate(h) else { return };
+    let Some(target) = flyout::target(&flyout.anchor, &c) else { return };
+    if place_flyout(h, target) {
+        flyout.tracked = Some(id);
+    }
+}
+
 /// Report `Change::Moved` as well.
 pub static FOLLOW: AtomicBool = AtomicBool::new(false);
 /// While a window is dragged it moves with every step of the mouse; this often is enough.
@@ -740,6 +918,11 @@ pub fn watch(post: Post<Change>) {
     unsafe extern "system" fn hook(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: i32, child: i32, _: u32, _: u32) {
         if obj != OBJID_WINDOW.0 || child != 0 || h.is_invalid() {
             return;
+        }
+        // WinUI flyouts (PowerToys Quick Access) move into view by changing cloak state; the
+        // event that arrives is not always the one its name suggests, so all three are looked at.
+        if matches!(ev, EVENT_OBJECT_SHOW | EVENT_OBJECT_CLOAKED | EVENT_OBJECT_UNCLOAKED) {
+            unsafe { flyout_check(h, true) };
         }
         let what = match ev {
             EVENT_SYSTEM_FOREGROUND => {
